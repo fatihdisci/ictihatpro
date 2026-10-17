@@ -1,5 +1,5 @@
-import TurndownService from "turndown";
-import { extractText } from "unpdf";
+import { decodeDocument } from "./document-content";
+import { validateDateRange } from "./validation";
 import { plausibleDecisionDate } from "./bedesten";
 import { postBedesten } from "./bedesten-http";
 
@@ -67,7 +67,8 @@ function safeOfficialUrl(value: unknown): string | null {
   if (typeof value !== "string" || !value.trim()) return null;
   try {
     const url = new URL(value, "https://mevzuat.adalet.gov.tr/");
-    return url.protocol === "https:" && url.hostname.endsWith("adalet.gov.tr") ? url.toString() : null;
+    return url.protocol === "https:" && !url.username && !url.password && !url.port &&
+      (url.hostname === "adalet.gov.tr" || url.hostname.endsWith(".adalet.gov.tr")) ? url.toString() : null;
   } catch {
     return null;
   }
@@ -91,6 +92,7 @@ export async function searchLegislation(params: {
   if (![params.phrase, params.name, params.number].some((item) => item?.trim())) {
     throw new Error("İçerik, başlık veya mevzuat numarasından en az biri verilmelidir");
   }
+  validateDateRange(params.startDate, params.endDate);
   const data: Record<string, unknown> = {
     pageSize: 10,
     pageNumber: Math.min(20, Math.max(1, params.page ?? 1)),
@@ -129,19 +131,6 @@ export async function searchLegislation(params: {
   return { total: Number(result.total ?? 0), documents };
 }
 
-const turndown = new TurndownService({ headingStyle: "atx", bulletListMarker: "-" });
-turndown.remove(["script", "style", "noscript"]);
-
-function markdown(bytes: Buffer, mimeType: string, label: string): LegislationDocument {
-  if (mimeType.includes("html") || mimeType.includes("text")) {
-    return { text: turndown.turndown(bytes.toString("utf8")).trim(), mimeType };
-  }
-  if (mimeType.includes("pdf")) {
-    throw new Error(`${label} PDF biçiminde döndü; tam mevzuat metnini kullanın`);
-  }
-  throw new Error(`Desteklenmeyen ${label} biçimi: ${mimeType}`);
-}
-
 export type ArticleNode = {
   articleId: string;
   articleNo: number;
@@ -174,6 +163,7 @@ export async function getArticleTree(legislationId: string): Promise<ArticleNode
 
   const articles: ArticleNode[] = [];
   const walk = (node: RawNode, path: string[]): void => {
+    if (!node || typeof node !== "object") return;
     const articleId = value(node.maddeId);
     const title = value(node.title);
     // Başlık düğümlerinde (KİTAP, KISIM, BÖLÜM) maddeNo null gelir. `Number(null)`
@@ -210,7 +200,7 @@ export async function getArticleDocument(articleId: string): Promise<Legislation
     id: articleId,
   });
   if (!result.content) throw new Error("Madde içeriği boş");
-  return markdown(Buffer.from(result.content, "base64"), result.mimeType ?? "text/html", "madde");
+  return decodeDocument(result.content, result.mimeType ?? "text/html", "Madde");
 }
 
 export async function getGerekceDocument(gerekceId: string): Promise<LegislationDocument> {
@@ -221,8 +211,8 @@ export async function getGerekceDocument(gerekceId: string): Promise<Legislation
     { gerekceId }
   );
   if (!result.content) throw new Error("Gerekçe metni boş");
-  return markdown(
-    Buffer.from(result.content, "base64"),
+  return decodeDocument(
+    result.content,
     result.mimetype ?? result.mimeType ?? "text/html",
     "gerekçe"
   );
@@ -235,16 +225,5 @@ export async function getLegislationDocument(legislationId: string): Promise<Leg
     id: legislationId,
   });
   if (!result.content) throw new Error("Mevzuat içeriği boş");
-  const mimeType = result.mimeType ?? "text/html";
-  const bytes = Buffer.from(result.content, "base64");
-  if (mimeType.includes("html") || mimeType.includes("text")) {
-    return { text: turndown.turndown(bytes.toString("utf8")).trim(), mimeType };
-  }
-  if (mimeType.includes("pdf")) {
-    const pdf = await extractText(new Uint8Array(bytes), { mergePages: true });
-    const extracted = Array.isArray(pdf.text) ? pdf.text.join("\n\n") : pdf.text;
-    if (!extracted?.trim()) throw new Error("PDF mevzuat metni çıkarılamadı");
-    return { text: extracted.trim(), mimeType };
-  }
-  throw new Error(`Desteklenmeyen mevzuat biçimi: ${mimeType}`);
+  return decodeDocument(result.content, result.mimeType ?? "text/html", "Mevzuat");
 }

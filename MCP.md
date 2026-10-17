@@ -22,7 +22,41 @@ https://ictihatpro.vercel.app/api/mcp
 
 ### Uzun belgelerde sayfalama
 
-`ictihat_getir` ve `mevzuat_getir` varsayılan olarak odakla ilişkili bir kesit döndürür. Belge kesildiğinde `evidenceComplete=false` olur ve `totalPages` alanı belgenin kaç sayfa olduğunu bildirir. Tam metni sırayla okumak için aynı araç `sayfa=1, 2, …` ile tekrar çağrılır; sayfalar satır sonlarına yaslanır, cümle ortasından kesilmez. Sayfa boyutu `MCP_PAGE_CHARS` ile değiştirilebilir (varsayılan 25.000 karakter).
+`ictihat_getir` ve `mevzuat_getir` varsayılan olarak odakla ilişkili bir kesit döndürür. Belge kesildiğinde `evidenceComplete=false` olur ve `totalPages` alanı belgenin kaç sayfa olduğunu bildirir. Tam metni sırayla okumak için aynı araç `sayfa=1, 2, …` ile tekrar çağrılır. `nextPage` sonraki sayfayı, `null` sayfalamanın sonunu belirtir; kesit modunda eksik metni okumaya başlamak için `nextPage=1` döner. Sayfalar mümkünse satır sonlarında bölünür; uzun ve satır sonu olmayan metinlerde karakter sınırı uygulanır. Sayfa boyutu `MCP_PAGE_CHARS` ile 2.000–60.000 karakter arasında değiştirilebilir (varsayılan 25.000). Var olmayan bir sayfa istenirse son sayfayı tekrarlamak yerine hata döner. Madde listesi de `nextPage` alanını kullanır.
+
+## Hata ve eksik sonuç sözleşmesi
+
+- Araç hataları `isError=true` döndürür. `structuredContent.error` ve `message` hatayı açıklar; Bedesten kotasında ayrıca `statusCode=429` ve `retryAfterSeconds` bulunur.
+- Semantik arama, seçilen kaynaklardan bazıları taranamadığında veya semantik servis yerine kelime eşleşmesi kullanıldığında `partial=true` ve `warnings` döndürür. Bu uyarılar yanıt hazırlanırken dikkate alınmalıdır.
+- Boş semantik sonuç `verified=false` olur. Servis araması başarısız olmuşsa bu durum “kaynak bulunamadı” olarak gizlenmez.
+- Başarılı semantik sıralamada eşik altında kalan kararlar tekrar eklenmez. Mevzuat madde seçiminde `AND` koşulları sessizce gevşetilmez; uzun madde kesitleri `evidenceComplete=false` ile işaretlenir.
+- Geçersiz takvim günü ve ters tarih aralığı resmî servise gönderilmeden reddedilir. Boş veya bozuk base64 belge içeriği kaynak olarak kabul edilmez.
+
+## HTTP taşıması ve önbellek
+
+Endpoint oturumsuz çalışır: JSON-RPC istekleri `POST`, CORS ön kontrolü `OPTIONS` üzerinden alınır. Bağımsız SSE akışı ve oturum silme desteklenmediği için `GET`/`DELETE` durum kodu 405 döndürür. Her POST tek JSON-RPC mesajı içerir; toplu istekler kabul edilmez. İstek başlıklarında `Content-Type: application/json` ve `Accept: application/json, text/event-stream` bulunmalıdır.
+
+İstek gövdesi, `Content-Length` başlığından bağımsız olarak gerçek UTF-8 byte sayısıyla 100.000 byte ile sınırlıdır. Yanıtlarda CORS ve `Cache-Control: no-store` korunur. İstek 110 saniyede tamamlanmazsa 504 döner; istemci bağlantıyı iptal ettiğinde veya işlem bittiğinde MCP sunucusu kapatılır. HTTP kota yanıtının `Retry-After` başlığı tarayıcı istemcilerine açıktır.
+
+Kararlar 30 gün, mevzuat ve madde metinleri 24 saat önbellekte tutulur. Mevzuatın ardışık sayfaları aynı belge önbelleğini kullanır. KV'den okumak kaydın yaşını sıfırlamaz; zaman damgası olmayan eski kayıtlar yeniden indirilir. Disk kayıtları atomik olarak yazılır. Önbellek süresi boyunca değişiklikler gecikmeli görülebileceğinden yürürlük kontrolü ayrıca yapılmalıdır.
+
+## Geliştirme kontrolleri
+
+Geliştirme ve CI ortamında Node.js 22.12 veya üzeri bir 22.x sürümü kullanın. `.github/workflows/ci.yml`, her push ve pull request için temiz kurulum, test, tür kontrolü, üretim derlemesi ve bağımlılık güvenlik taramasını çalıştırır.
+
+```sh
+npm test
+npm run typecheck
+npm run build
+```
+
+Varsayılan testler resmî servis ve model API'lerine ağ çağrısı yapmaz. Resmî karar, mevzuat, madde ve gerekçe uçlarını ayrıca kontrol etmek için:
+
+```sh
+LIVE_BEDESTEN=1 npx vitest run tests/bedesten.live.test.ts tests/mevzuat-madde.live.test.ts tests/mcp-madde.live.test.ts --fileParallelism=false
+```
+
+Canlı testler Bedesten kotasını paylaşır; paralel çalıştırılmamalıdır. Semantik model ve araştırma canlı testleri ayrıca ilgili API anahtarlarını gerektirir.
 
 ## Kapsam sınırı
 

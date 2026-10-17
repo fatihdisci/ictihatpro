@@ -24,7 +24,7 @@ import {
   legislationSolrQuery,
   normalizeLegalText,
   relevanceMatches,
-  relevantLegislationArticles,
+  selectLegislationArticles,
 } from "./legal-search";
 import { DEFAULT_MIN_SCORE, semanticRerank } from "./semantic";
 
@@ -654,7 +654,8 @@ async function verifyLegislationCandidate(
     await writeLegislationCache(summary.legislationId, document);
   }
   if (document.text.trim().length < 120) throw new Error("Mevzuat metni olağandışı kısa");
-  const excerpt = relevantLegislationArticles(document.text, articleQuery);
+  const articles = selectLegislationArticles(document.text, articleQuery);
+  const excerpt = articles.text;
   if (!excerpt) throw new Error("Mevzuatta sorguyla doğrudan eşleşen bir madde bulunamadı");
   const selected = evidenceText(excerpt, articleQuery, Math.min(maxEvidenceChars, 10_000));
   const item: Evidence = {
@@ -662,7 +663,7 @@ async function verifyLegislationCandidate(
     kind: "legislation",
     id: `M${evidence.size + 1}`,
     sourceUrl: summary.url ?? "https://mevzuat.adalet.gov.tr/",
-    evidenceComplete: selected.complete,
+    evidenceComplete: articles.complete && selected.complete,
     excerpt,
     body: selected.text,
   };
@@ -743,6 +744,7 @@ export async function researchAndAnswer(
   outputMode: "analysis" | "sources" = "analysis",
   model?: string
 ): Promise<VerifiedAnswer> {
+  signal?.throwIfAborted();
   const selected = RESEARCH_SOURCES.filter((source) => selectedSources.includes(source));
   if (selected.length === 0) throw new Error("En az bir araştırma kaynağı seçilmelidir");
   const decisionCollections: Partial<Record<ResearchSource, DecisionCollection>> = {
@@ -761,6 +763,8 @@ export async function researchAndAnswer(
   const legislationCandidates = new Map<string, { summary: LegislationSummary; plan: LegislationPlan; score: number }>();
   const evidence = new Map<string, Evidence>();
   let rateLimitError: BedestenRateLimitError | null = null;
+  let searchError: unknown;
+  const reportFailure = (message: string) => onProgress({ type: "warning", message });
   // Mevzuatla birlikte yalnızca iki karar göstermek seçilen mahkeme
   // kapsamını gereksiz yere daraltıyordu. Aday indirme sayısı değişmeden,
   // doğrulanan sonuçların altıya kadar gösterilmesine izin veriyoruz.
@@ -776,6 +780,7 @@ export async function researchAndAnswer(
   );
   onProgress({ type: "status", message: "Arama planı hazırlanıyor" });
   const plan = await createResearchPlan(question, selected, searchesDecisions, searchesLegislation, signal, model);
+  signal?.throwIfAborted();
 
   const searchJobs: Array<Promise<{ kind: "decision"; result: Awaited<ReturnType<typeof searchDecisions>> } | { kind: "legislation"; plan: LegislationPlan; result: Awaited<ReturnType<typeof searchLegislation>> }>> = [];
   if (plan.decisionQuery) {
@@ -814,8 +819,11 @@ export async function researchAndAnswer(
 
   let decisionTotal = 0;
   const searchResults = await Promise.allSettled(searchJobs);
+  signal?.throwIfAborted();
   for (const settled of searchResults) {
     if (settled.status !== "fulfilled") {
+      searchError = settled.reason;
+      reportFailure("Bazı kaynaklarda arama tamamlanamadı; sonuçlar eksik olabilir.");
       if (isBedestenRateLimitError(settled.reason)) rateLimitError = settled.reason;
       continue;
     }
@@ -834,9 +842,10 @@ export async function researchAndAnswer(
     }
   }
 
-  if (plan.decisionQuery && searchesDecisions && semanticCandidateLimit > 10) {
+  if (plan.decisionQuery && searchesDecisions && decisionTotal > 10 && semanticCandidateLimit > 10) {
     const pageCount = Math.min(4, Math.ceil(semanticCandidateLimit / 10));
     for (let page = 2; page <= pageCount; page += 1) {
+      signal?.throwIfAborted();
       if (decisionTotal > 0 && candidates.size >= Math.min(decisionTotal, semanticCandidateLimit)) break;
       onProgress({
         type: "status",
@@ -854,6 +863,8 @@ export async function researchAndAnswer(
         extra.decisions.forEach((decision) => candidates.set(decision.documentId, decision));
         if (extra.decisions.length === 0) break;
       } catch (error) {
+        signal?.throwIfAborted();
+        reportFailure("Ek karar sayfaları alınamadı; aday taraması kısmi kaldı.");
         if (isBedestenRateLimitError(error)) rateLimitError = error;
         break;
       }
@@ -863,6 +874,7 @@ export async function researchAndAnswer(
   const legislationTarget = searchesLegislation ? Math.min(plan.legislation.length || 1, searchesDecisions ? 1 : 2, maxSources) : 0;
   let legislationAttempts = 0;
   for (const candidate of [...legislationCandidates.values()].sort((a, b) => b.score - a.score)) {
+    signal?.throwIfAborted();
     const current = [...evidence.values()].filter((source) => source.kind === "legislation").length;
     if (current >= legislationTarget || evidence.size >= maxSources || legislationAttempts >= 4) break;
     legislationAttempts += 1;
@@ -878,6 +890,7 @@ export async function researchAndAnswer(
     } catch (error) {
       if (isBedestenRateLimitError(error)) {
         rateLimitError = error;
+        reportFailure(error.message);
         break;
       }
       // Başlığı doğru görünse bile aranan kavram aynı maddede değilse kaynak gösterilmez.
@@ -888,6 +901,7 @@ export async function researchAndAnswer(
   const loadedDecisions: LoadedDecision[] = [];
   let decisionAttempts = 0;
   for (const summary of candidates.values()) {
+    signal?.throwIfAborted();
     if (loadedDecisions.length >= semanticCandidateLimit || decisionTarget <= 0 || decisionAttempts >= semanticCandidateLimit + 2) break;
     decisionAttempts += 1;
     try {
@@ -900,6 +914,7 @@ export async function researchAndAnswer(
     } catch (error) {
       if (isBedestenRateLimitError(error)) {
         rateLimitError = error;
+        reportFailure(error.message);
         break;
       }
       // Kimliği doğrulanmayan veya güçlü kavramları taşımayan aday atlanır.
@@ -908,6 +923,8 @@ export async function researchAndAnswer(
 
   if (loadedDecisions.length > 0 && decisionTarget > 0) {
     let selected: LoadedDecision[] = [];
+    let rankingFailed = false;
+    signal?.throwIfAborted();
     try {
       onProgress({
         type: "status",
@@ -931,7 +948,8 @@ export async function researchAndAnswer(
       // fiilen kullanılan sağlayıcının varsayılanı uygulanır; aksi hâlde
       // sağlayıcı değiştiğinde ya tüm kararlar elenir ya da hiçbiri elenmez.
       const providerDefault = DEFAULT_MIN_SCORE[ranked.provider];
-      const configuredThreshold = Number(process.env.SEMANTIC_MIN_SCORE);
+      const configuredThreshold = process.env.SEMANTIC_MIN_SCORE?.trim()
+        ? Number(process.env.SEMANTIC_MIN_SCORE) : Number.NaN;
       const minimumScore = Number.isFinite(configuredThreshold)
         ? Math.min(0.9, Math.max(0, configuredThreshold))
         : providerDefault;
@@ -946,13 +964,15 @@ export async function researchAndAnswer(
         .filter((item) => item.lexicalMatches.length >= item.lexicalRequired)
         .slice(0, decisionTarget);
     } catch (error) {
+      signal?.throwIfAborted();
+      rankingFailed = true;
       onProgress({
         type: "warning",
         message: `Anlamsal sıralama kullanılamadı; kelime eşleşmesiyle devam ediliyor: ${error instanceof Error ? error.message : "bilinmeyen hata"}`,
       });
     }
 
-    if (selected.length === 0) {
+    if (rankingFailed) {
       selected = loadedDecisions
         .filter((item) => item.lexicalMatches.length >= item.lexicalRequired)
         .slice(0, decisionTarget);
@@ -969,8 +989,10 @@ export async function researchAndAnswer(
   }
 
   const sources = [...evidence.values()];
+  signal?.throwIfAborted();
   if (sources.length === 0) {
     if (rateLimitError) throw rateLimitError;
+    if (searchError) throw new Error("Kaynak araması tamamlanamadı; lütfen yeniden deneyin.");
     return {
       title: "Doğrulanabilir kaynak bulunamadı",
       summary: "Seçilen kaynaklarda soru ile doğrudan ilgili ve resmî metni açılabilen bir kaynak bulunamadı. Bu nedenle hukukî değerlendirme üretilmedi.",

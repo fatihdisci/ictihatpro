@@ -498,4 +498,42 @@ describe("anlamsal eleme eşiği", () => {
 
     expect(await runWithScores("openai-embedding", 0.33, 0.11)).toEqual(["9001", "9002"]);
   });
+
+  it("tüm puanlar eşik altında kalırsa elenen kararları geri getirmez", async () => {
+    expect(await runWithScores("deepseek-rerank", 0.15, 0.1)).toEqual([]);
+  });
+
+  it("boş eşik ayarını sıfır olarak yorumlamaz", async () => {
+    process.env.SEMANTIC_MIN_SCORE = " ";
+    expect(await runWithScores("deepseek-rerank", 0.5, 0.1)).toEqual(["9001"]);
+  });
+});
+
+describe("araştırma hata görünürlüğü", () => {
+  it("upstream arama hatasını kaynak bulunamadı olarak gizlemez", async () => {
+    vi.mocked(searchDecisions).mockRejectedValue(new Error("HTTP 503"));
+    await expect(researchAndAnswer("Kira tespit davası", vi.fn(), undefined, ["YARGITAY"], "sources"))
+      .rejects.toThrow("arama");
+  });
+
+  it("boş sonuçta gereksiz sonraki sayfaları istemez", async () => {
+    await researchAndAnswer("Kira tespit davası", vi.fn(), undefined, ["YARGITAY"], "sources");
+    expect(searchDecisions).toHaveBeenCalledTimes(1);
+  });
+
+  it("iptal edilmiş araştırmada servis çağrısı başlatmaz", async () => {
+    await expect(researchAndAnswer("Kira tespit davası", vi.fn(), AbortSignal.abort(), ["YARGITAY"], "sources"))
+      .rejects.toThrow();
+    expect(searchDecisions).not.toHaveBeenCalled();
+  });
+
+  it("semantik servis hatasında kelime yedeğini açıkça bildirir", async () => {
+    vi.mocked(searchDecisions).mockResolvedValue({ total: 1, decisions: [decisionSummary("9001")] });
+    vi.mocked(getDecisionDocument).mockResolvedValue({ mimeType: "text/html", text: "Kira tespit davası emsal kira hakkaniyet indirimi. ".repeat(30) });
+    vi.mocked(semanticRerank).mockRejectedValue(new Error("sıralama kullanılamıyor"));
+    const progress = vi.fn();
+    const answer = await researchAndAnswer("Kira tespit davası", progress, undefined, ["YARGITAY"], "sources");
+    expect(answer.sources).toHaveLength(1);
+    expect(progress).toHaveBeenCalledWith(expect.objectContaining({ type: "warning", message: expect.stringContaining("kelime eşleşmesi") }));
+  });
 });

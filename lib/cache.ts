@@ -1,7 +1,7 @@
 import { promises as fs } from "fs";
 import os from "os";
 import path from "path";
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { kvEnabled, kvGetJson, kvSetJson } from "./kv";
 
 type CachedDocument = { text: string; mimeType: string };
@@ -29,34 +29,38 @@ function remember(key: string, record: CacheRecord): void {
   }
 }
 
-function valid(record: CacheRecord, maxAgeMs: number): boolean {
-  return Date.now() - record.cachedAt <= maxAgeMs && typeof record.value.text === "string" && typeof record.value.mimeType === "string";
+function valid(value: unknown, maxAgeMs: number): value is CacheRecord {
+  if (!value || typeof value !== "object") return false;
+  const record = value as CacheRecord;
+  const age = Date.now() - record.cachedAt;
+  return Number.isFinite(record.cachedAt) && age >= 0 && age < maxAgeMs && usable(record.value);
 }
 
 function usable(value: unknown): value is CachedDocument {
   const record = value as CachedDocument | null;
-  return Boolean(record && typeof record.text === "string" && typeof record.mimeType === "string");
+  return Boolean(record && typeof record.text === "string" && record.text.trim() && typeof record.mimeType === "string" && record.mimeType.trim());
 }
 
 async function readDocument(namespace: string, documentId: string, maxAgeMs: number): Promise<CachedDocument | null> {
   const key = cacheKey(namespace, documentId);
   const warm = memory.get(key);
   if (warm && valid(warm, maxAgeMs)) return warm.value;
+  memory.delete(key);
 
   // Sunucusuz ortamda dosya sistemi örnek başına ve geçicidir; paylaşılan KV
   // varsa asıl önbellek odur. Bedesten'in dar kotası altında bu katman
   // yeniden indirme sayısını doğrudan düşürür.
   if (kvEnabled()) {
-    const shared = await kvGetJson<CachedDocument>(key);
-    if (usable(shared)) {
-      remember(key, { cachedAt: Date.now(), value: shared });
-      return shared;
+    const shared = await kvGetJson<unknown>(key);
+    if (valid(shared, maxAgeMs)) {
+      remember(key, shared);
+      return shared.value;
     }
   }
 
   try {
-    const parsed = JSON.parse(await fs.readFile(fileFor(namespace, documentId), "utf8")) as CacheRecord | CachedDocument;
-    const record: CacheRecord = "value" in parsed ? parsed : { cachedAt: Date.now(), value: parsed };
+    // Zaman damgasız eski kayıtların yaşı bilinmez; yeniden indirilmelidir.
+    const record: unknown = JSON.parse(await fs.readFile(fileFor(namespace, documentId), "utf8"));
     if (!valid(record, maxAgeMs)) return null;
     remember(key, record);
     return record.value;
@@ -71,15 +75,21 @@ async function writeDocument(
   value: CachedDocument,
   maxAgeMs: number
 ): Promise<void> {
+  if (!usable(value)) return;
   const key = cacheKey(namespace, documentId);
   const record = { cachedAt: Date.now(), value };
   remember(key, record);
-  if (kvEnabled()) await kvSetJson(key, value, maxAgeMs / 1000);
+  if (kvEnabled()) await kvSetJson(key, record, maxAgeMs / 1000);
+  const filename = fileFor(namespace, documentId);
+  const temporary = `${filename}.${randomUUID()}.tmp`;
   try {
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-    await fs.writeFile(fileFor(namespace, documentId), JSON.stringify(record), { encoding: "utf8", mode: 0o600 });
+    await fs.writeFile(temporary, JSON.stringify(record), { encoding: "utf8", mode: 0o600 });
+    await fs.rename(temporary, filename);
   } catch {
     // Salt-okunur veya kalıcı diski olmayan ortamlarda sıcak bellek önbelleği devam eder.
+  } finally {
+    await fs.unlink(temporary).catch(() => undefined);
   }
 }
 

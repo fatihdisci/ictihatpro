@@ -35,6 +35,9 @@ describe("Bedesten metadata korumaları", () => {
   it("bozuk ve gelecekteki tarihleri reddeder", () => {
     expect(plausibleDecisionDate("21.09.6006")).toBeNull();
     expect(plausibleDecisionDate("tarih yok")).toBeNull();
+    expect(plausibleDecisionDate("31.02.2024")).toBeNull();
+    expect(plausibleDecisionDate("29.02.2023")).toBeNull();
+    expect(plausibleDecisionDate("29.02.2024")).toBe("29.02.2024");
   });
 
   it("esas ve karar numaraları metinde yoksa kararı reddeder", () => {
@@ -45,11 +48,39 @@ describe("Bedesten metadata korumaları", () => {
     const body = `Yargıtay 9. Hukuk Dairesi 2023/1234 E. 2024/5678 K.\n${"Gerekçe. ".repeat(80)}`;
     expect(verifyDecisionDocument(summary, body)).toEqual({ verified: true });
   });
+
+  it.each([
+    "2023 yılında dava açılmıştır. 1234 kişi. 2024 yılında 5678 dosya.",
+    "12023/12345 E. 12024/56789 K.",
+    "20231/234 E. 20245/678 K.",
+  ])("dağınık veya daha büyük sayıların alt dizisini künye saymaz: %s", (numbers) => {
+    expect(verifyDecisionDocument(summary, numbers + "Gerekçe. ".repeat(80)).verified).toBe(false);
+  });
+
+  it("PDF satır sonları ve HGK birleşik esas numarasıyla eşleşir", () => {
+    expect(verifyDecisionDocument({ ...summary, esasNo: "2023/9-1234" },
+      "2023 / 9 - 1234 E. 2024 /\n5678 K. " + "Gerekçe. ".repeat(80)).verified).toBe(true);
+  });
+
+  it("rakam içermeyen bozuk künyeyi reddeder", () => {
+    expect(verifyDecisionDocument({ ...summary, esasNo: "esas" },
+      "2024/5678 K. " + "Gerekçe. ".repeat(80)).verified).toBe(false);
+  });
 });
 
 describe("Bedesten arama isteği", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { startDate: "2024-02-31" },
+    { startDate: "2024-05-01", endDate: "2024-04-01" },
+  ])("geçersiz tarihleri ağa çıkmadan reddeder: %j", async (dates) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(searchDecisions({ phrase: "işe iade", court: "HEPSI", ...dates })).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("Bedesten'in reddettiği karakterleri temizler ve alaka sıralamasını bozmaz", async () => {

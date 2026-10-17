@@ -10,6 +10,15 @@ function localLimit(
   windowMs: number
 ): { allowed: boolean; retryAfterSeconds: number } {
   const now = Date.now();
+  // Yeni IP'lerin ilk isteği de temizlik yolundan geçmeli.
+  if (buckets.size >= 5000) {
+    for (const [bucketKey, entry] of buckets) {
+      if (entry.resetAt <= now) buckets.delete(bucketKey);
+    }
+    if (!buckets.has(key) && buckets.size >= 5000) {
+      return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil(windowMs / 1000)) };
+    }
+  }
   const current = buckets.get(key);
   if (!current || current.resetAt <= now) {
     buckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -24,11 +33,6 @@ function localLimit(
   }
 
   current.count += 1;
-  if (buckets.size > 5000) {
-    for (const [bucketKey, entry] of buckets) {
-      if (entry.resetAt <= now) buckets.delete(bucketKey);
-    }
-  }
   return { allowed: true, retryAfterSeconds: 0 };
 }
 

@@ -6,7 +6,10 @@ function focusTerms(focus: string): string[] {
     .slice(0, 10);
 }
 
-export const PAGE_CHARS = Math.max(2000, Number(process.env.MCP_PAGE_CHARS) || 25_000);
+const configuredPageChars = Number(process.env.MCP_PAGE_CHARS);
+export const PAGE_CHARS = Number.isFinite(configuredPageChars) && configuredPageChars > 0
+  ? Math.min(60_000, Math.max(2000, Math.floor(configuredPageChars)))
+  : 25_000;
 
 /**
  * Odak temelli kesit uzun bir kararın tamamını asla göstermez ve kalanını
@@ -15,6 +18,7 @@ export const PAGE_CHARS = Math.max(2000, Number(process.env.MCP_PAGE_CHARS) || 2
  * ortadan kesilmez ve istemci tüm belgeyi sırayla okuyabilir.
  */
 export function paginateText(body: string, pageSize = PAGE_CHARS): string[] {
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw new Error("Sayfa boyutu pozitif bir tam sayı olmalı");
   if (body.length <= pageSize) return [body];
 
   const pages: string[] = [];

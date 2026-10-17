@@ -37,6 +37,12 @@ describe("MCP sunucusu", () => {
     const semanticTool = listed.tools.find((tool) => tool.name === "ictihat_semantik_ara");
     expect(semanticTool?.title).toBe("Karar ve mevzuat araştır");
     expect(JSON.stringify(semanticTool?.inputSchema)).toContain("MEVZUAT");
+    for (const name of ["ictihat_getir", "mevzuat_getir"]) {
+      const schema = listed.tools.find((tool) => tool.name === name)?.inputSchema.properties?.sayfa as { maximum?: number };
+      expect(schema.maximum).toBe(Number.MAX_SAFE_INTEGER);
+    }
+    const chamber = listed.tools.find((tool) => tool.name === "ictihat_ara")?.inputSchema.properties?.daire as { maxLength?: number };
+    expect(chamber.maxLength).toBe(200);
     expect(client.getInstructions()).toContain("sourceToken yalnızca araçlar arası teknik bir belirteçtir");
     await client.close();
     await server.close();

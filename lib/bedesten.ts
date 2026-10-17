@@ -1,5 +1,5 @@
-import TurndownService from "turndown";
-import { extractText } from "unpdf";
+import { decodeDocument } from "./document-content";
+import { isCalendarDate, validateDateRange } from "./validation";
 import { resolveChamber } from "./chambers";
 import { postBedesten } from "./bedesten-http";
 
@@ -23,7 +23,6 @@ async function post<T>(path: string, payload: unknown): Promise<T> {
 }
 
 function isoDate(value: string, end = false): string {
-  if (/^\d{4}-\d{2}-\d{2}T/.test(value)) return value;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error("Tarih YYYY-AA-GG biçiminde olmalı");
   return `${value}T${end ? "23:59:59" : "00:00:00"}.000Z`;
 }
@@ -57,6 +56,7 @@ export function plausibleDecisionDate(value: unknown): string | null {
   }
   const maxYear = new Date().getFullYear() + 1;
   if (year < 1900 || year > maxYear || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (!isCalendarDate(`${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`)) return null;
   return `${String(day).padStart(2, "0")}.${String(month).padStart(2, "0")}.${year}`;
 }
 
@@ -83,6 +83,7 @@ export async function searchDecisions(params: {
   // sorguların tamamını reddeder; AND/OR/NOT, çift tırnak, parantez ve /
   // canlıda kabul edilir. Sıralama alanı gönderilmez: varsayılan sıralama
   // alaka düzenidir, KARAR_TARIHI ise ilgisiz güncel kararları öne alır.
+  validateDateRange(params.startDate, params.endDate);
   const phrase = params.phrase
     .replace(/[^\p{L}\p{N}\s"()/]/gu, " ")
     .replace(/\s+/g, " ")
@@ -133,47 +134,31 @@ export type DecisionDocument = {
   mimeType: string;
 };
 
-const turndown = new TurndownService({ headingStyle: "atx", bulletListMarker: "-" });
-turndown.remove(["script", "style", "noscript"]);
-
 export async function getDecisionDocument(documentId: string): Promise<DecisionDocument> {
   if (!/^\d{4,20}$/.test(documentId)) throw new Error("Geçersiz documentId");
   const result = await post<{ content?: string; mimeType?: string }>(DOCUMENT, {
     data: { documentId },
     applicationName: "UyapMevzuat",
   });
-  if (!result.content) throw new Error("Karar içeriği boş");
-  const mimeType = result.mimeType ?? "application/octet-stream";
-  const encoded = result.content.replace(/\s/g, "");
-  if (!encoded || encoded.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
-    throw new Error("Karar içeriği geçerli base64 değil");
-  }
-  const bytes = Buffer.from(encoded, "base64");
-  if (bytes.length === 0) throw new Error("Karar içeriği çözümlenemedi");
-  if (mimeType.includes("html")) {
-    return { text: turndown.turndown(bytes.toString("utf8")).trim(), mimeType };
-  }
-  if (mimeType.includes("pdf")) {
-    const pdf = await extractText(new Uint8Array(bytes), { mergePages: true });
-    const extracted = Array.isArray(pdf.text) ? pdf.text.join("\n\n") : pdf.text;
-    if (!extracted?.trim()) throw new Error("PDF karar metni çıkarılamadı");
-    return { text: extracted.trim(), mimeType };
-  }
-  throw new Error(`Desteklenmeyen karar biçimi: ${mimeType}`);
+  return decodeDocument(result.content, result.mimeType, "Karar");
 }
 
-function compactNo(value: string): string {
-  return value.replace(/\D/g, "");
+function containsDecisionNo(body: string, value: string): boolean {
+  // Rakam dışındaki bütün karakterleri silmek, ayrı paragraflardaki sayıları
+  // birleştirip yanlış kararı doğrulayabiliyordu. Yıl/sıra ilişkisini koru.
+  const normalized = value.replace(/\s/g, "");
+  if (!/^\d{4}\/\d+(?:-\d+)*$/.test(normalized)) return false;
+  const pattern = normalized.split(/([/-])/).join("\\s*");
+  return new RegExp(`(?<![\\d/-])${pattern}(?![\\d/-])`).test(body);
 }
 
 export function verifyDecisionDocument(summary: DecisionSummary, body: string): {
   verified: boolean;
   reason?: string;
 } {
-  const compactBody = body.replace(/\D/g, "");
   const required = [summary.esasNo, summary.kararNo].filter(Boolean) as string[];
   if (required.length < 2) return { verified: false, reason: "Esas/karar numarası eksik" };
-  const missing = required.find((value) => !compactBody.includes(compactNo(value)));
+  const missing = required.find((value) => !containsDecisionNo(body, value));
   if (missing) return { verified: false, reason: `${missing} karar metninde doğrulanamadı` };
   if (body.trim().length < 300) return { verified: false, reason: "Karar metni olağandışı kısa" };
   return { verified: true };

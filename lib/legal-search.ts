@@ -3,7 +3,7 @@ const GENERIC_TERMS = new Set([
   "ilişkin", "içtihat", "içtihatları", "karar", "kararları", "bul", "getir", "göster", "hakkında", "dair",
   "dava", "davası", "davada", "şart", "şartları", "koşul", "koşulları", "belirleme", "belirlemesi", "değerlendirilir",
   "davasının", "nedeni", "nedeniyle", "ispat", "ispatı", "hangi", "bakımından", "uygun", "ilgili", "yapılır",
-  "edilir", "istenir", "gerekir", "maddi", "manevi",
+  "edilir", "istenir", "gerekir", "maddi", "manevi", "yasal",
 ]);
 
 function genericTerm(term: string): boolean {
@@ -151,22 +151,6 @@ function scoreArticle(text: string, groups: string[][], requireEveryGroup: boole
   return groupScores.reduce((sum, score) => sum + score, 0);
 }
 
-/**
- * Ayırt ediciliği toplam geçiş sayısıyla ölçmek yanıltır: bir terim tek bir
- * maddede onlarca kez geçebilir. Konuyu tanımlayan terim az sayıda maddeye
- * yoğunlaşır ("önalım"), sık kelime ise kanunun her yerine dağılır ("yasal").
- * Bu yüzden ölçüt, terimin geçtiği madde sayısıdır.
- */
-function articleFrequency(articles: Article[], group: string[]): number {
-  return articles.filter((article) => {
-    const normalized = normalizeLegalText(article.text);
-    return group.some((term) => {
-      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(escaped, "u").test(normalized);
-    });
-  }).length;
-}
-
 function rank(articles: Article[], groups: string[][], requireEveryGroup: boolean) {
   return articles
     .map((article) => ({ ...article, score: scoreArticle(article.text, groups, requireEveryGroup) }))
@@ -174,41 +158,22 @@ function rank(articles: Article[], groups: string[][], requireEveryGroup: boolea
     .sort((a, b) => b.score - a.score || a.start - b.start);
 }
 
-/**
- * Bir hukukî konu tek maddeye sığmaz: önalımda bildirim, süre ve bedel üç ayrı
- * maddededir. Bu yüzden birden çok madde döndürülür ve AND sorgusu yeterli
- * madde bulamazsa kalan yerler gevşetilmiş (OR) eşleşmeyle doldurulur. Aksi
- * hâlde dar bir sorgu, konunun asıl maddelerini sessizce eler.
- */
-export function relevantLegislationArticles(body: string, query: string, maxArticles = 4, maxChars = 9000): string {
+/** AND koşulları sessizce OR'a gevşetilmez; yalnızca eşleşen maddeler seçilir. */
+export function selectLegislationArticles(body: string, query: string, maxArticles = 4, maxChars = 9000): { text: string; complete: boolean } {
   const articles = splitArticles(body);
-  if (articles.length === 0) return "";
   const groups = queryGroups(query);
-  if (groups.length === 0) return "";
+  if (articles.length === 0 || groups.length === 0) return { text: "", complete: true };
   const requireEveryGroup = /\s+AND\s+/i.test(query);
+  const chosen = rank(articles, groups, requireEveryGroup).slice(0, maxArticles).sort((a, b) => a.start - b.start);
+  const combined = chosen.map((article) => article.text.slice(0, 3000)).join("\n\n---\n\n");
+  return {
+    text: combined.slice(0, maxChars).trim(),
+    complete: chosen.every((article) => article.text.length <= 3000) && combined.length <= maxChars,
+  };
+}
 
-  const chosen = rank(articles, groups, requireEveryGroup).slice(0, maxArticles);
-  if (requireEveryGroup && chosen.length < maxArticles && groups.length > 1) {
-    // Gevşetme "herhangi bir terim"e açılırsa "yasal" gibi sık geçen bir
-    // kelime konuyla ilgisiz maddeleri öne çıkarır. Bu yüzden yalnızca
-    // belgede en seyrek geçen — yani konuyu asıl tanımlayan — terim grubu
-    // aranır: önalım/tahliye gibi.
-    const distinctive = [...groups].sort(
-      (a, b) => articleFrequency(articles, a) - articleFrequency(articles, b)
-    )[0];
-    const taken = new Set(chosen.map((article) => article.start));
-    for (const article of rank(articles, [distinctive], true)) {
-      if (chosen.length >= maxArticles) break;
-      if (!taken.has(article.start)) chosen.push(article);
-    }
-  }
-
-  return chosen
-    .sort((a, b) => a.start - b.start)
-    .map((article) => article.text.slice(0, 3000))
-    .join("\n\n---\n\n")
-    .slice(0, maxChars)
-    .trim();
+export function relevantLegislationArticles(body: string, query: string, maxArticles = 4, maxChars = 9000): string {
+  return selectLegislationArticles(body, query, maxArticles, maxChars).text;
 }
 
 export function focusedExcerpt(body: string, focus: string, maxChars = 3600): string {

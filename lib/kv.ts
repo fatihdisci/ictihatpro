@@ -70,8 +70,8 @@ export async function kvIncrementWindow(key: string, ttlSeconds: number): Promis
     ["EXPIRE", key, Math.max(1, Math.ceil(ttlSeconds)), "NX"],
   ]);
   if (!results) return null;
-  const count = Number(results[0]);
-  return Number.isFinite(count) ? count : null;
+  const count = results[0];
+  return typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : null;
 }
 
 export async function kvGetJson<T>(key: string): Promise<T | null> {

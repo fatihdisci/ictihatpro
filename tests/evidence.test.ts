@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { paginateText } from "../lib/evidence";
 
 describe("paginateText", () => {
+  it.each([0, -1, Number.NaN, Infinity, 0.5])("geçersiz sayfa boyutunda takılmaz: %s", (size) => {
+    expect(() => paginateText("metin", size)).toThrow("Sayfa boyutu");
+  });
   it("kısa metni tek sayfada bırakır", () => {
     expect(paginateText("kısa karar metni", 1000)).toEqual(["kısa karar metni"]);
   });

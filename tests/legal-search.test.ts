@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { relevantLegislationArticles } from "../lib/legal-search";
+import { relevantLegislationArticles, selectLegislationArticles } from "../lib/legal-search";
 
 // Türk mevzuatında kenar başlığı ait olduğu maddeden ÖNCE gelir. TMK'nın
 // önalım bölümünün gerçek yapısı budur.
@@ -58,15 +58,34 @@ describe("mevzuat madde seçimi", () => {
     expect(excerpt).toContain("satış bedeli");
   });
 
-  it("AND sorgusu yetersiz kalınca yalnızca ayırt edici terimle tamamlar", () => {
-    // "yasal" kanunun her yerine dağılmış sık bir kelimedir; gevşetme buna
-    // açılırsa saklı pay veya mirasçılık maddeleri sızar. Ayırt edici terim
-    // az sayıda maddeye yoğunlaşan "önalım"dır.
+  it("yasal gibi genel bir sözcükle ilgisiz maddeleri eşleştirmez", () => {
+    // "yasal" genel bir niteleyicidir; tek başına saklı pay veya mirasçılık
+    // maddelerini bu sorguya dahil etmemelidir.
     const excerpt = relevantLegislationArticles(preemption, "yasal AND önalım");
 
     for (const unrelated of ["Madde 506-", "Madde 342-", "Madde 495-"]) {
       expect(excerpt).not.toContain(unrelated);
     }
+  });
+
+  it("seyrek terim kuralıyla AND koşulunu sessizce gevşetmez", () => {
+    const body = `MADDE 166\nBoşanma davasında evlilik birliği incelenir.
+MADDE 174\nBoşanma yüzünden maddi tazminat istenebilir.
+MADDE 200\nTazminat hakkında başka konu.
+MADDE 201\nTazminat hakkında farklı konu.
+MADDE 202\nTazminat hakkında diğer konu.`;
+    const excerpt = relevantLegislationArticles(body, "boşanma AND tazminat");
+    expect(excerpt).toContain("MADDE 174");
+    expect(excerpt).not.toContain("MADDE 166");
+    expect(excerpt).not.toContain("MADDE 200");
+  });
+
+  it("madde kesilirse tam metin olarak işaretlemez", () => {
+    const body = "MADDE 1\nTazminat. " + "Uzun hüküm. ".repeat(1000);
+    const excerpt = selectLegislationArticles(body, "tazminat");
+    expect(excerpt.text.length).toBe(3000);
+    expect(excerpt.complete).toBe(false);
+    expect(selectLegislationArticles("MADDE 1\nTazminat koşulları.", "tazminat").complete).toBe(true);
   });
 
   it("başlıksız düz metinde madde bölmeyi bozmaz", () => {

@@ -2,7 +2,7 @@ import * as z from "zod/v4";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { COURT_TYPES, getDecisionDocument, searchDecisions, verifyDecisionDocument } from "./bedesten";
 import { isBedestenRateLimitError } from "./bedesten-http";
-import { readArticleCache, readDecisionCache, writeArticleCache, writeDecisionCache } from "./cache";
+import { readArticleCache, readDecisionCache, readLegislationCache, writeArticleCache, writeDecisionCache, writeLegislationCache } from "./cache";
 import { paginateText, selectEvidence } from "./evidence";
 import { normalizeLegalText } from "./legal-search";
 import {
@@ -15,10 +15,11 @@ import {
 } from "./mevzuat";
 import { researchAndAnswer, type ResearchSource } from "./research";
 import { issueSourceToken, verifySourceToken } from "./source-token";
+import { isCalendarDate } from "./validation";
 
 const courtSchema = z.enum(["YARGITAY", "DANISTAY", "ISTINAF", "KYB", "HEPSI"]);
 const semanticResearchSourceSchema = z.enum(["YARGITAY", "DANISTAY", "ISTINAF", "KYB", "MEVZUAT"]);
-const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Tarih YYYY-AA-GG biçiminde olmalı");
+const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isCalendarDate, "Tarih YYYY-AA-GG biçiminde geçerli bir takvim günü olmalı");
 
 const decisionTokenSchema = z
   .object({
@@ -73,13 +74,15 @@ const readOnlyAnnotations = {
 function readDocumentView(body: string, odak: string | undefined, sayfa: number | undefined) {
   const pages = paginateText(body);
   if (sayfa != null) {
-    const page = Math.min(sayfa, pages.length);
+    if (sayfa > pages.length) throw new Error(`Geçersiz sayfa: belge ${pages.length} sayfa içeriyor`);
+    const page = sayfa;
     return {
       fields: {
         evidenceComplete: pages.length === 1,
         mode: "page" as const,
         page,
         totalPages: pages.length,
+        nextPage: page < pages.length ? page + 1 : null,
         text: pages[page - 1],
       },
       warning: (label: string) =>
@@ -96,6 +99,7 @@ function readDocumentView(body: string, odak: string | undefined, sayfa: number 
       mode: "excerpt" as const,
       page: null,
       totalPages: pages.length,
+      nextPage: evidence.complete ? null : 1,
       text: evidence.text,
     },
     warning: (label: string) =>
@@ -129,6 +133,7 @@ function failure(error: unknown) {
   return {
     isError: true,
     content: [{ type: "text" as const, text: message }],
+    structuredContent: { error: "tool_error", message },
   };
 }
 
@@ -137,7 +142,7 @@ export function createMcpServer(): McpServer {
     {
       name: "ictihat-asistani",
       title: "İçtihat ve Mevzuat Asistanı",
-      version: "1.4.0",
+      version: "1.5.0",
       websiteUrl: "https://github.com/fatihdisci/ictihatpro",
     },
     {
@@ -162,12 +167,13 @@ export function createMcpServer(): McpServer {
       },
       annotations: readOnlyAnnotations,
     },
-    async ({ soru, kaynaklar }) => {
+    async ({ soru, kaynaklar }, extra) => {
       try {
+        const warnings: string[] = [];
         const answer = await researchAndAnswer(
           soru,
-          () => undefined,
-          undefined,
+          (event) => { if (event.type === "warning") warnings.push(event.message); },
+          extra.signal,
           kaynaklar as ResearchSource[],
           "sources"
         );
@@ -212,7 +218,9 @@ export function createMcpServer(): McpServer {
           });
         return result({
           semantic: true,
-          verified: true,
+          verified: answer.sources.length > 0,
+          partial: warnings.length > 0,
+          warnings: [...new Set([...warnings, ...answer.limitations])],
           searchedSources: answer.searchedSources ?? kaynaklar,
           decisions,
           legislation,
@@ -224,7 +232,9 @@ export function createMcpServer(): McpServer {
               "sourceToken teknik bir araç belirtecidir; kullanıcıya gösterme veya kaynak olarak yazma.",
             ],
           },
-          warning: "Kararlar tam metindeki künye ve anlam ilgisi doğrulandıktan sonra seçilmiş, gösterim için en yeni tarihten eskiye sıralanmıştır. Mevzuat maddeleri resmî metinden seçilmiştir.",
+          warning: answer.sources.length === 0
+            ? "Bu aramada doğrulanabilir kaynak bulunamadı; bu sonuç ilgili karar veya mevzuatın bulunmadığı anlamına gelmez."
+            : "Karar künyeleri tam metinden doğrulanmış, kararlar en yeni tarihten eskiye sıralanmıştır. Mevzuat pasajları resmî metinden seçilmiştir. Araştırmanın kapsamı ve sınırlılıkları için warnings alanını dikkate alın.",
         });
       } catch (error) {
         return failure(error);
@@ -304,7 +314,7 @@ export function createMcpServer(): McpServer {
           .number()
           .int()
           .min(1)
-          .max(200)
+          .max(Number.MAX_SAFE_INTEGER)
           .optional()
           .describe(
             "Kararın tam metnini sırayla okumak için sayfa numarası. Verilmezse odakla ilişkili kesit döner; evidenceComplete=false ise kalan bölümler bu parametreyle alınır."
@@ -409,7 +419,7 @@ export function createMcpServer(): McpServer {
           .number()
           .int()
           .min(1)
-          .max(200)
+          .max(Number.MAX_SAFE_INTEGER)
           .optional()
           .describe(
             "Mevzuatın tam metnini sırayla okumak için sayfa numarası. Tek bir madde gerekiyorsa bunun yerine mevzuat_madde_listesi + mevzuat_madde_getir kullan."
@@ -420,7 +430,11 @@ export function createMcpServer(): McpServer {
     async ({ sourceToken, odak, sayfa }) => {
       try {
         const summary = legislationTokenSchema.parse(verifySourceToken(sourceToken, "legislation"));
-        const document = await getLegislationDocument(summary.legislationId);
+        let document = await readLegislationCache(summary.legislationId);
+        if (!document) {
+          document = await getLegislationDocument(summary.legislationId);
+          await writeLegislationCache(summary.legislationId, document).catch(() => undefined);
+        }
         const view = readDocumentView(document.text, odak ?? summary.name, sayfa);
         return result({
           verifiedSource: true,
@@ -453,7 +467,7 @@ export function createMcpServer(): McpServer {
         sourceToken: z.string().min(20).max(6000).describe("mevzuat_ara sonucundan aynen alınan kaynak belirteci"),
         madde_no: z.number().int().min(1).max(9999).optional().describe("Yalnızca bu madde numarasını getir"),
         baslik_ara: z.string().trim().min(2).max(120).optional().describe("Madde başlığında veya üst bölüm adında aranacak ifade"),
-        sayfa: z.number().int().min(1).max(100).default(1),
+        sayfa: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).default(1),
       },
       annotations: readOnlyAnnotations,
     },
@@ -471,7 +485,8 @@ export function createMcpServer(): McpServer {
 
         const pageSize = 60;
         const totalPages = Math.max(1, Math.ceil(matched.length / pageSize));
-        const page = Math.min(sayfa, totalPages);
+        if (sayfa > totalPages) throw new Error(`Geçersiz sayfa: madde listesi ${totalPages} sayfa içeriyor`);
+        const page = sayfa;
         const slice = matched.slice((page - 1) * pageSize, page * pageSize);
 
         return result({
@@ -484,6 +499,7 @@ export function createMcpServer(): McpServer {
           matchedArticles: matched.length,
           page,
           totalPages,
+          nextPage: page < totalPages ? page + 1 : null,
           articles: slice.map((article) => ({
             maddeNo: article.articleNo,
             baslik: article.title,

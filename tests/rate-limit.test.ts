@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kvEnabled, kvIncrementWindow } from "../lib/kv";
 import { rateLimit } from "../lib/rate-limit";
 
@@ -14,6 +14,7 @@ beforeEach(() => {
   enabled.mockReset();
   increment.mockReset();
 });
+afterEach(() => vi.useRealTimers());
 
 describe("rateLimit", () => {
   it("KV yokken süreç-içi sayaçla sınırlar", async () => {
@@ -52,5 +53,18 @@ describe("rateLimit", () => {
     const result = await rateLimit(`fallback-${Math.random()}`, 1, 60_000);
 
     expect(result.allowed).toBe(true);
+  });
+
+  it("yeni adreslerle sınırsız büyümez, süresi dolan kayıtların yerini açar", async () => {
+    vi.resetModules();
+    const isolated = await import("../lib/rate-limit");
+    enabled.mockReturnValue(false);
+    vi.useFakeTimers();
+    for (let index = 0; index < 5000; index += 1) {
+      expect((await isolated.rateLimit(`address-${index}`, 1, 1000)).allowed).toBe(true);
+    }
+    expect((await isolated.rateLimit("overflow", 1, 1000)).allowed).toBe(false);
+    vi.advanceTimersByTime(1001);
+    expect((await isolated.rateLimit("after-expiry", 1, 1000)).allowed).toBe(true);
   });
 });

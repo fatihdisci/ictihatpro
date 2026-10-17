@@ -6,6 +6,7 @@ const DEFAULT_MAX_WAIT_MS = 8000;
 const MAX_PENALTY_MS = 60_000;
 
 function configuredNumber(name: string, fallback: number): number {
+  if (!process.env[name]?.trim()) return fallback;
   const value = Number(process.env[name]);
   return Number.isFinite(value) ? value : fallback;
 }
@@ -163,6 +164,9 @@ async function execute<T>(options: {
     data?: T;
     metadata?: { FMTY?: string; FMU?: string; FMTE?: string };
   };
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new Error(`${options.errorPrefix} geçersiz yanıt döndürdü`);
+  }
   if (body.metadata?.FMTY && body.metadata.FMTY !== "SUCCESS") {
     throw new Error(body.metadata.FMU ?? body.metadata.FMTE ?? `${options.errorPrefix} işlem hatası`);
   }
