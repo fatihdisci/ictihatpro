@@ -10,7 +10,8 @@ https://ictihatpro.vercel.app/api/mcp
 
 - `ictihat_semantik_ara`: Doğal dilde araştırmayı tek çağrıda yürütür. Seçilen karar kaynaklarında doğrulanmış kararları ve `MEVZUAT` seçilmişse resmî metinden ilgili maddeleri ayrı dizilerde getirir. Varsayılan kapsamın tamamı açıktır: Yargıtay, Danıştay, BAM hukuk, kanun yararına bozma ve mevzuat.
 - `ictihat_ara`: Kesin ifade, daire veya tarih filtreli aramalarda Yargıtay, Danıştay, BAM hukuk ve kanun yararına bozma kararlarını aday olarak arar.
-- `ictihat_getir`: Yalnızca arama sonucunda sunucunun imzaladığı belirteçle kararı açar ve esas/karar numaralarını tam metinde doğrular.
+- `ictihat_kunye_ile_getir` esas ve karar numaralarıyla belirli bir kararı bulur. Künyede mahkeme, daire veya tarih varsa eşleşmeyi bu bilgilerle daraltır. Tek eşleşmede doğrulanmış metnin ilk sayfasını ve resmî kaynak bağlantısını getirir.
+- `ictihat_getir` sunucunun imzaladığı belirteçle karar metnini açar. Arama sonuçlarının esas ve karar numaralarını tam metinde doğrular ve künyeden bulunan kararın sonraki sayfalarını getirir.
 - `mevzuat_ara`: Kanun, KHK, tüzük, yönetmelik, Cumhurbaşkanlığı düzenlemeleri, tebliğ ve mülga mevzuatta arama yapar.
 - `mevzuat_getir`: Yalnızca arama sonucundaki imzalı belirteçle resmî mevzuat metnini getirir.
 - `mevzuat_madde_listesi`: Mevzuatın resmî madde ağacını getirir. Madde numaraları ve başlıkları servisin verdiği veridir; metinden ayıklanmaz. `madde_no` veya `baslik_ara` ile daraltılır.
@@ -22,11 +23,14 @@ https://ictihatpro.vercel.app/api/mcp
 
 ### Uzun belgelerde sayfalama
 
-`ictihat_getir` ve `mevzuat_getir` varsayılan olarak odakla ilişkili bir kesit döndürür. Belge kesildiğinde `evidenceComplete=false` olur ve `totalPages` alanı belgenin kaç sayfa olduğunu bildirir. Tam metni sırayla okumak için aynı araç `sayfa=1, 2, …` ile tekrar çağrılır. `nextPage` sonraki sayfayı, `null` sayfalamanın sonunu belirtir; kesit modunda eksik metni okumaya başlamak için `nextPage=1` döner. Sayfalar mümkünse satır sonlarında bölünür; uzun ve satır sonu olmayan metinlerde karakter sınırı uygulanır. Sayfa boyutu `MCP_PAGE_CHARS` ile 2.000–60.000 karakter arasında değiştirilebilir (varsayılan 25.000). Var olmayan bir sayfa istenirse son sayfayı tekrarlamak yerine hata döner. Madde listesi de `nextPage` alanını kullanır.
+`ictihat_kunye_ile_getir` aracının `kunye` parametresine örneğin `Yargıtay 9. HD, E. 2023/1234, K. 2024/5678, T. 12.03.2024` biçiminde bir künye gönderilir. `status=found` ile dönen `text` alanı metnin ilk sayfasıdır. `nextPage` varsa aynı `sourceToken` ve `sayfa=nextPage` ile `ictihat_getir` çağrılır. `nextPage=null` olana kadar `text` alanları araya ayraç eklemeden sırayla birleştirilir. Belirteç doğrulanan metne bağlıdır. Belge değişirse künyeden aramayı tekrarlayıp ilk sayfadan başlanır.
+
+`ictihat_getir` ve `mevzuat_getir` varsayılan olarak odakla ilişkili bir kesit döndürür. Belge kesildiğinde `evidenceComplete=false` olur ve `totalPages` alanı belgenin kaç sayfa olduğunu bildirir. Tam metni sırayla okumak için son yanıttaki `sourceToken` ve `sayfa=nextPage` ile aynı araç çağrılır. Yanıttaki belirteç, metne ve sayfa boyutuna bağlıdır. Belge değişirse arama tekrarlanır ve ilk sayfadan başlanır. `nextPage` sonraki sayfayı, `null` sayfalamanın sonunu belirtir; kesit modunda eksik metni okumaya başlamak için `nextPage=1` döner. Sayfalar mümkünse satır sonlarında bölünür; uzun ve satır sonu olmayan metinlerde karakter sınırı uygulanır. Semantik aramada da her karar ve mevzuat kaynağı için `evidenceComplete` alanı döner. Sayfa boyutu `MCP_PAGE_CHARS` ile 2.000–60.000 karakter arasında değiştirilebilir (varsayılan 25.000). Var olmayan bir sayfa istenirse son sayfayı tekrarlamak yerine hata döner. Madde listesi de `nextPage` alanını kullanır.
 
 ## Hata ve eksik sonuç sözleşmesi
 
 - Araç hataları `isError=true` döndürür. `structuredContent.error` ve `message` hatayı açıklar; Bedesten kotasında ayrıca `statusCode=429` ve `retryAfterSeconds` bulunur.
+- Künye araması bire bir eşleşme yoksa `status=not_found`, birden fazla bire bir eşleşme varsa `status=ambiguous`, metin doğrulanamadıysa `status=unverified` ve geçersiz künyede `status=invalid` döndürür. Birden fazla eşleşmede `candidates` alanındaki künyeler aramayı daraltmak için kullanılabilir.
 - Semantik arama, seçilen kaynaklardan bazıları taranamadığında veya semantik servis yerine kelime eşleşmesi kullanıldığında `partial=true` ve `warnings` döndürür. Bu uyarılar yanıt hazırlanırken dikkate alınmalıdır.
 - Boş semantik sonuç `verified=false` olur. Servis araması başarısız olmuşsa bu durum “kaynak bulunamadı” olarak gizlenmez.
 - Başarılı semantik sıralamada eşik altında kalan kararlar tekrar eklenmez. Mevzuat madde seçiminde `AND` koşulları sessizce gevşetilmez; uzun madde kesitleri `evidenceComplete=false` ile işaretlenir.
@@ -65,7 +69,7 @@ Uygulama karar aramasında `YARGITAYKARARI`, `DANISTAYKARAR`, `ISTINAFHUKUK` ve 
 ## Güvenlik modeli
 
 - Araçların tamamı salt-okunurdur ve kamuya açık Adalet Bakanlığı verisini sorgular.
-- Arama sonucu tek başına kaynak kabul edilmez. Tam metin aracı için 30 dakika geçerli, HMAC imzalı bir kaynak belirteci gerekir.
+- Karar kaynağı doğrulanmış metindir. `ictihat_getir` ile metni açmak veya künye aramasında sonraki sayfaları okumak için 30 dakika geçerli, HMAC imzalı kaynak belirteci kullanılır.
 - İmza anahtarı mevcut `SESSION_SECRET` değerinden ayrı bir bağlam etiketiyle türetilir.
 - DeepSeek anahtarı MCP yanıtına veya ChatGPT'ye gönderilmez.
 - Endpoint saatlik IP bazlı 60 MCP POST isteğiyle sınırlıdır.

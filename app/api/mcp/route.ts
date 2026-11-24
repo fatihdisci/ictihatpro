@@ -1,3 +1,4 @@
+import { readBoundedBody } from "@/lib/request-body";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { clientAddress } from "@/lib/auth";
 import { createMcpServer } from "@/lib/mcp";
@@ -42,33 +43,6 @@ async function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promis
   }
 }
 
-async function readBody(request: Request, signal: AbortSignal): Promise<string | null> {
-  signal.throwIfAborted();
-  const reader = request.body?.getReader();
-  if (!reader) return "";
-  const cancel = () => { void reader.cancel().catch(() => undefined); };
-  signal.addEventListener("abort", cancel, { once: true });
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      signal.throwIfAborted();
-      if (done) break;
-      size += value.byteLength;
-      if (size > MAX_BODY_BYTES) {
-        void reader.cancel().catch(() => undefined);
-        return null;
-      }
-      chunks.push(value);
-    }
-    return Buffer.concat(chunks, size).toString("utf8");
-  } finally {
-    signal.removeEventListener("abort", cancel);
-    reader.releaseLock();
-  }
-}
-
 async function handle(request: Request): Promise<Response> {
   if (request.method === "OPTIONS") return withCors(new Response(null, { status: 204 }));
   // Oturumsuz sunucuda bağımsız SSE akışı veya silinecek oturum yoktur.
@@ -95,7 +69,7 @@ async function handle(request: Request): Promise<Response> {
       return rpcError(415, -32000, "Content-Type application/json olmalı");
     }
     // Content-Length eksik veya yanıltıcı olsa da gerçek byte sayısı sınırlıdır.
-    const body = await readBody(request, signal);
+    const body = await readBoundedBody(request, MAX_BODY_BYTES, signal);
     if (body === null) return rpcError(413, -32000, "MCP isteği çok büyük");
     let parsedBody: unknown;
     try {

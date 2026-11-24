@@ -6,6 +6,8 @@ import { issueSourceToken } from "../lib/source-token";
 import { getLegislationDocument, getArticleTree, getArticleDocument, getGerekceDocument } from "../lib/mevzuat";
 import { readDecisionCache, readLegislationCache, writeLegislationCache } from "../lib/cache";
 import { getDecisionDocument } from "../lib/bedesten";
+import { lookupDecision } from "../lib/decision-lookup";
+import { PAGE_CHARS } from "../lib/evidence";
 import { researchAndAnswer } from "../lib/research";
 import { BedestenRateLimitError } from "../lib/bedesten-http";
 
@@ -22,6 +24,7 @@ vi.mock("../lib/cache", () => ({
   readArticleCache: vi.fn(), writeArticleCache: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("../lib/research", () => ({ researchAndAnswer: vi.fn() }));
+vi.mock("../lib/decision-lookup", () => ({ lookupDecision: vi.fn() }));
 
 const law = {
   legislationId: "4721", number: "4721", name: "Türk Medeni Kanunu", type: "Kanun",
@@ -69,10 +72,91 @@ describe("MCP araçlarının protokol davranışı", () => {
     expect(response.structuredContent?.error).toBe("tool_error");
   });
 
-  it("bütün mevzuat sayfaları aynı önbellekten eksiksiz okunur", async () => {
+  it("künyeden doğrulanmış karar metnini parçaları eksilmeden sıra ile döndürür", async () => {
+    const paragraph = "Karar gerekçesi.\n";
+    const text = "Esas: 2023/1234. Karar: 2024/5678.\n" + paragraph.repeat(Math.ceil(PAGE_CHARS * 2.5 / paragraph.length));
+    const document = { text, mimeType: "text/html" };
+    vi.mocked(lookupDecision).mockResolvedValue({ status: "found", decision, document });
+    vi.mocked(readDecisionCache).mockResolvedValue(document);
+
+    const response = await call("ictihat_kunye_ile_getir", { kunye: "Yargıtay 2. HD, E. 2023/1234, K. 2024/5678" });
+    expect(response.isError).toBeFalsy();
+    expect(response.structuredContent).toMatchObject({
+      status: "found", verified: true, evidenceComplete: false, page: 1, nextPage: 2,
+      metadata: { bedestenDocumentId: decision.documentId, esasNo: decision.esasNo, kararNo: decision.kararNo },
+      sourceUrl: `https://mevzuat.adalet.gov.tr/ictihat/${decision.documentId}`,
+    });
+    const { sourceToken } = response.structuredContent!;
+    let joined = response.structuredContent!.text as string;
+    const totalPages = response.structuredContent!.totalPages as number;
+    for (let page = 2; page <= totalPages; page += 1) {
+      const next = await call("ictihat_getir", { sourceToken, sayfa: page });
+      expect(next.isError).toBeFalsy();
+      expect(next.structuredContent).toMatchObject({ verified: true, page, nextPage: page < totalPages ? page + 1 : null });
+      joined += next.structuredContent?.text;
+    }
+    expect(joined).toBe(text);
+    expect(lookupDecision).toHaveBeenCalledTimes(1);
+    expect(getDecisionDocument).not.toHaveBeenCalled();
+
+    vi.mocked(readDecisionCache).mockResolvedValue({ ...document, text: text + "Değişiklik" });
+    const changed = await call("ictihat_getir", { sourceToken, sayfa: 2 });
+    expect(changed.isError).toBe(true);
+    expect(changed.structuredContent?.message).toContain("Karar metni değişti");
+  });
+
+  it("tek sayfalık tam karar metnini devam belirteci olmadan döndürür", async () => {
+    const document = { text: "Karar metni. ".repeat(25), mimeType: "text/html" };
+    vi.mocked(lookupDecision).mockResolvedValue({ status: "found", decision, document });
+    const response = await call("ictihat_kunye_ile_getir", { kunye: "E. 2023/1234, K. 2024/5678" });
+    expect(response.structuredContent).toMatchObject({
+      status: "found", verified: true, evidenceComplete: true, text: document.text, nextPage: null, sourceToken: null,
+    });
+  });
+
+  it("birden fazla künye eşleştiğinde adayları belge metni ve erişim belirteci olmadan döndürür", async () => {
+    const other = { ...decision, documentId: "98765", chamber: "4. Hukuk Dairesi" };
+    vi.mocked(lookupDecision).mockResolvedValue({ status: "ambiguous", candidates: [decision, other] });
+    const response = await call("ictihat_kunye_ile_getir", { kunye: "E. 2023/1234, K. 2024/5678" });
+    expect(response.isError).toBeFalsy();
+    expect(response.structuredContent).toMatchObject({
+      status: "ambiguous", verified: false, candidates: [{ bedestenDocumentId: "12345" }, { bedestenDocumentId: "98765" }],
+    });
+    expect(response.structuredContent).not.toHaveProperty("text");
+    expect(JSON.stringify(response.structuredContent)).not.toContain("sourceToken");
+  });
+
+  it("doğrulanamayan belgeyi kayıt bulunamamasından ayırır", async () => {
+    const kunye = "E. 2023/1234, K. 2024/5678";
+    vi.mocked(lookupDecision).mockResolvedValueOnce({ status: "not_found" });
+    const missing = await call("ictihat_kunye_ile_getir", { kunye });
+    expect(missing.structuredContent).toMatchObject({ status: "not_found", verified: false });
+
+    vi.mocked(lookupDecision).mockResolvedValueOnce({ status: "unverified", decision, message: "Karar numarası metinde doğrulanamadı" });
+    const unverified = await call("ictihat_kunye_ile_getir", { kunye });
+    expect(unverified.structuredContent).toMatchObject({ status: "unverified", verified: false, metadata: { bedestenDocumentId: "12345" } });
+    expect(unverified.structuredContent).not.toHaveProperty("text");
+    expect(unverified.structuredContent).not.toHaveProperty("sourceToken");
+  });
+
+  it("geçersiz künye ve Bedesten kotası için birbirinden farklı hata kodları verir", async () => {
+    vi.mocked(lookupDecision).mockResolvedValueOnce({ status: "invalid", message: "Esas ve karar numaralarını yazın." });
+    const invalid = await call("ictihat_kunye_ile_getir", { kunye: "2023/1234" });
+    expect(invalid.isError).toBe(true);
+    expect(invalid.structuredContent).toMatchObject({ status: "invalid", error: "invalid_citation", verified: false });
+
+    vi.mocked(lookupDecision).mockRejectedValueOnce(new BedestenRateLimitError(12));
+    const throttled = await call("ictihat_kunye_ile_getir", { kunye: "E. 2023/1234, K. 2024/5678" });
+    expect(throttled.isError).toBe(true);
+    expect(throttled.structuredContent).toMatchObject({ error: "rate_limit_exceeded", statusCode: 429, retryAfterSeconds: 12 });
+  });
+
+  it("mevzuat sayfalarını ilk yanıtta alınan metin sürümüne bağlar", async () => {
     const text = "Madde içeriği. ".repeat(5000);
-    vi.mocked(readLegislationCache).mockResolvedValue({ text, mimeType: "text/html" });
-    const sourceToken = issueSourceToken("legislation", law);
+    const document = { text, mimeType: "text/html" };
+    vi.mocked(readLegislationCache).mockResolvedValue(document);
+    let sourceToken = issueSourceToken("legislation", law);
+    let continuationToken = "";
     let joined = "";
     let page: number | null = 1;
     while (page !== null) {
@@ -80,9 +164,37 @@ describe("MCP araçlarının protokol davranışı", () => {
       expect(response.isError).toBeFalsy();
       joined += response.structuredContent?.text;
       page = response.structuredContent?.nextPage as number | null;
+      if (page !== null) {
+        sourceToken = response.structuredContent?.sourceToken as string;
+        expect(sourceToken).toBeTruthy();
+        if (continuationToken) expect(sourceToken).toBe(continuationToken);
+        continuationToken = sourceToken;
+      }
     }
     expect(joined).toBe(text);
     expect(getLegislationDocument).not.toHaveBeenCalled();
+
+    vi.mocked(readLegislationCache).mockResolvedValue({ ...document, text: "Değişiklik " + text });
+    const changed = await call("mevzuat_getir", { sourceToken: continuationToken, sayfa: 2 });
+    expect(changed.isError).toBe(true);
+    expect(changed.structuredContent?.message).toContain("Mevzuat metni değişti");
+    expect(changed.structuredContent).not.toHaveProperty("text");
+  });
+
+  it("normal aramayla bulunan kararın devam sayfalarını da aynı metne bağlar", async () => {
+    const document = { text: "Esas: 2023/1234. Karar: 2024/5678.\n" + "Karar gerekçesi.\n".repeat(PAGE_CHARS), mimeType: "text/html" };
+    vi.mocked(readDecisionCache).mockResolvedValue(document);
+    const searchToken = issueSourceToken("decision", decision);
+    const first = await call("ictihat_getir", { sourceToken: searchToken, sayfa: 1 });
+    const sourceToken = first.structuredContent?.sourceToken;
+    expect(first.structuredContent?.nextPage).toBe(2);
+    expect(typeof sourceToken).toBe("string");
+    expect(sourceToken).not.toBe(searchToken);
+
+    vi.mocked(readDecisionCache).mockResolvedValue({ ...document, text: document.text + "Değişiklik" });
+    const changed = await call("ictihat_getir", { sourceToken, sayfa: 2 });
+    expect(changed.isError).toBe(true);
+    expect(changed.structuredContent?.message).toContain("Karar metni değişti");
   });
 
   it("önbellekte olmayan mevzuatı bir kez indirip saklar", async () => {
@@ -122,6 +234,18 @@ describe("MCP araçlarının protokol davranışı", () => {
     const response = await call("mevzuat_getir", { sourceToken: issueSourceToken("legislation", law) });
     expect(response.isError).toBe(true);
     expect(response.structuredContent).toMatchObject({ error: "rate_limit_exceeded", statusCode: 429, retryAfterSeconds: 12 });
+  });
+
+  it("semantik sonuçtaki karar kesitini tam metin olarak işaretlemez", async () => {
+    vi.mocked(researchAndAnswer).mockResolvedValue({
+      title: "Karar", summary: "", summarySourceIds: [], sections: [], limitations: [],
+      sources: [{
+        ...decision, id: "K1", kind: "decision", sourceUrl: "https://mevzuat.adalet.gov.tr/ictihat/12345",
+        excerpt: "Kararın seçilen bölümü", evidenceComplete: false,
+      }],
+    });
+    const response = await call("ictihat_semantik_ara", { soru: "Kira tespit davası" });
+    expect(response.structuredContent?.decisions).toMatchObject([{ excerpt: "Kararın seçilen bölümü", evidenceComplete: false }]);
   });
 
   it("boş semantik sonucu doğrulanmış başarı olarak işaretlemez, uyarıları korur", async () => {

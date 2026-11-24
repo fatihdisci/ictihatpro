@@ -18,6 +18,13 @@ describe("mevzuat kaynak güvenilirliği", () => {
     expect((await searchLegislation({ number: "1234" })).documents[0].url).toBe(expected);
   });
 
+  it("eksik servis yanıtını sıfır sonuç olarak bildirmez", async () => {
+    vi.mocked(postBedesten).mockResolvedValue({ total: 0 });
+    await expect(searchLegislation({ number: "1234" })).rejects.toThrow("eksik sonuç");
+    vi.mocked(postBedesten).mockResolvedValue({ total: 0, mevzuatList: [] });
+    await expect(searchLegislation({ number: "1234" })).resolves.toEqual({ total: 0, documents: [] });
+  });
+
   it("tarih aralığını ve eksik arama girdisini ağa çıkmadan reddeder", async () => {
     await expect(searchLegislation({})).rejects.toThrow("en az biri");
     await expect(searchLegislation({ number: "1234", startDate: "2024-02-31" })).rejects.toThrow("takvim");

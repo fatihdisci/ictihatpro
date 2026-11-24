@@ -38,6 +38,9 @@ type Command = (string | number)[];
 async function pipeline(commands: Command[]): Promise<unknown[] | null> {
   const target = connection();
   if (!target || commands.length === 0) return null;
+  const payload = JSON.stringify(commands);
+  // Limit, JSON ile kaçış karakterleri eklendikten sonraki UTF-8 gövdeye uygulanır.
+  if (Buffer.byteLength(payload, "utf8") > 900_000) return null;
   try {
     const response = await fetch(`${target.url}/pipeline`, {
       method: "POST",
@@ -45,7 +48,7 @@ async function pipeline(commands: Command[]): Promise<unknown[] | null> {
         Authorization: `Bearer ${target.token}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(commands),
+      body: payload,
       signal: AbortSignal.timeout(3000),
       cache: "no-store",
     });
@@ -87,9 +90,5 @@ export async function kvGetJson<T>(key: string): Promise<T | null> {
 
 export async function kvSetJson(key: string, value: unknown, ttlSeconds: number): Promise<void> {
   const serialized = JSON.stringify(value);
-  // Upstash tek istek gövdesinde ~1 MB sınırına sahiptir; uzun karar
-  // metinleri bu sınırı aşabildiği için sessizce atlanır ve yerel önbellek
-  // devreye girer.
-  if (serialized.length > 900_000) return;
   await pipeline([["SET", key, serialized, "EX", Math.max(1, Math.ceil(ttlSeconds))]]);
 }

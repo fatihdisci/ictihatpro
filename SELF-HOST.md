@@ -48,4 +48,4 @@ Cloudflare Tunnel ve HTTPS kullanacaksanız varsayılan `COOKIE_SECURE=auto` yet
 
 ## 4. Önbellek
 
-Kararlar varsayılan olarak `~/.ictihat-asistani/cache/` altında, yalnızca kullanıcı hesabının okuyabileceği izinlerle saklanır. Başka bir konum için `CACHE_DIR` tanımlayın.
+Kararlar varsayılan olarak işletim sisteminin geçici dizinindeki `ictihat-asistani-cache` klasörüne yazılır. Yerel dosyalar kullanıcı hesabına özel izinlerle oluşturulur. Yeniden başlatmalar arasında kalıcı bir dizin kullanmak için `CACHE_DIR` değerini tanımlayın. Karar kayıtları 30 gün, mevzuat ve madde kayıtları 24 saat boyunca yeniden kullanılabilir.

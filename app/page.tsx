@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { AnswerView } from "./_components/AnswerView";
+import { DecisionLookup } from "./_components/DecisionLookup";
 import { Composer } from "./_components/Composer";
 import { LoginGate } from "./_components/LoginGate";
 import { ArrowUpRight, Moon, Sun } from "./_components/Icons";
@@ -25,6 +26,7 @@ export default function Home() {
   const [configured, setConfigured] = useState(true);
   const [model, setModel] = useState("deepseek-v4-pro");
   const [models, setModels] = useState<ModelOption[]>([]);
+  const [mode, setMode] = useState<"research" | "citation">("research");
   const [question, setQuestion] = useState("");
   const [researches, setResearches] = useState<Research[]>([]);
   const [busy, setBusy] = useState(false);
@@ -38,6 +40,9 @@ export default function Home() {
   const dockRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const focusAfterPrefillRef = useRef(false);
+  const activeResearch = useRef<AbortController | null>(null);
+  const [sessionError, setSessionError] = useState("");
+  useEffect(() => () => activeResearch.current?.abort(), []);
   const lastQuestionRef = useRef("");
   const lastSourcesRef = useRef<ResearchSource[]>(ALL_SOURCES);
   const reduced = useReducedMotion();
@@ -45,7 +50,7 @@ export default function Home() {
   // Bir cevap geldiyse composer alta sabitlenir. İlk arama sırasında (busy ama
   // henüz cevap yok) hero görünür kalır ve durumu kendi iç composer'ında
   // gösterir; böylece ekranda tek composer bulunur.
-  const docked = researches.length > 0;
+  const docked = mode === "research" && researches.length > 0;
 
   useEffect(() => {
     fetch("/api/login", { cache: "no-store" })
@@ -105,7 +110,7 @@ export default function Home() {
       el.focus();
       el.setSelectionRange(el.value.length, el.value.length);
     }
-  }, [question, docked]);
+  }, [question, docked, mode]);
 
   function toggleTheme(event: React.MouseEvent) {
     const next = theme === "light" ? "dark" : "light";
@@ -120,13 +125,35 @@ export default function Home() {
     }
   }
 
-  async function logout() {
-    await fetch("/api/login", { method: "DELETE" });
+  function endSession() {
+    activeResearch.current?.abort();
+    activeResearch.current = null;
     setAuthenticated(false);
     setResearches([]);
+    setQuestion("");
+    setError(null);
+    setSessionError("");
+    setBusy(false);
+    setStatus("");
+    setDetail("");
+    lastQuestionRef.current = "";
+    setMode("research");
+  }
+
+  async function logout() {
+    try {
+      const response = await fetch("/api/login", { method: "DELETE" });
+      if (!response.ok) throw new Error();
+      endSession();
+    } catch {
+      setSessionError("Çıkış yapılamadı. Bağlantınızı kontrol edip yeniden deneyin.");
+    }
   }
 
   async function runResearch(current: string, sources: readonly ResearchSource[] = selectedSources) {
+    if (activeResearch.current) return;
+    const controller = new AbortController();
+    activeResearch.current = controller;
     setBusy(true);
     setError(null);
     setStatus("Araştırma hazırlanıyor");
@@ -140,10 +167,11 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: current, sources, model }),
+        signal: controller.signal,
       });
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
-        if (response.status === 401) setAuthenticated(false);
+        if (response.status === 401) { endSession(); return; }
         setError({ message: data.error || `HTTP ${response.status}`, isRateLimit: response.status === 429 });
         setQuestion(current);
         return;
@@ -153,8 +181,10 @@ export default function Home() {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let receivedAnswer = false;
       while (true) {
         const { value, done } = await reader.read();
+        controller.signal.throwIfAborted();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
@@ -171,6 +201,7 @@ export default function Home() {
           } else if (event.type === "warning") {
             setDetail(event.message || "");
           } else if (event.type === "answer") {
+            receivedAnswer = true;
             setResearches((items) => [...items, { question: current, answer: event.answer }]);
             setStatus("");
             setDetail("");
@@ -184,13 +215,18 @@ export default function Home() {
           }
         }
       }
+      if (!receivedAnswer) throw new Error("Yanıt tamamlanmadan bağlantı kesildi. Yeniden deneyin.");
     } catch (caught) {
+      if (controller.signal.aborted) return;
       setError({ message: caught instanceof Error ? caught.message : "Bilinmeyen hata", isRateLimit: false });
       setQuestion(current);
     } finally {
-      setBusy(false);
-      setStatus("");
-      setDetail("");
+      if (activeResearch.current === controller) {
+        activeResearch.current = null;
+        setBusy(false);
+        setStatus("");
+        setDetail("");
+      }
     }
   }
 
@@ -199,6 +235,11 @@ export default function Home() {
     if (current.length < 5 || busy) return;
     setQuestion("");
     await runResearch(current);
+  }
+
+  function stopResearch() {
+    activeResearch.current?.abort();
+    setQuestion(lastQuestionRef.current);
   }
 
   function retry() {
@@ -251,6 +292,7 @@ export default function Home() {
     busy,
     canSend,
     submit,
+    stop: stopResearch,
     status,
     detail,
     progressCount,
@@ -272,12 +314,12 @@ export default function Home() {
               <i aria-hidden="true" />
               Kaynak kontrolü
             </span>
-            <label className="model-picker" title="Cevabı hazırlayan model">
+            {mode === "research" && <label className="model-picker" title="Cevabı hazırlayan model">
               <span className="sr-only">Model seçin</span>
               <select value={model} onChange={(event) => setModel(event.target.value)} disabled={busy}>
                 {models.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
-            </label>
+            </label>}
             <button
               className="icon-btn"
               onClick={toggleTheme}
@@ -308,7 +350,17 @@ export default function Home() {
       </header>
 
       <div className="wrap shell-body">
-        {researches.length === 0 && (
+        {sessionError && <p role="alert">{sessionError}</p>}
+        <div className="work-modes" role="group" aria-label="Arama türü">
+          <button type="button" className="scope" aria-pressed={mode === "research"}
+            onClick={() => setMode("research")}>Hukuk araştırması</button>
+          <button type="button" className="scope" aria-pressed={mode === "citation"} disabled={busy}
+            onClick={() => setMode("citation")}>Künyeden karar bul</button>
+        </div>
+        <div hidden={mode !== "citation"}>
+          <DecisionLookup onUnauthorized={endSession} />
+        </div>
+        {mode === "research" && researches.length === 0 && (
           <section className="hero">
             <motion.span className="eyebrow" {...fadeUp(0.04)}>Araştırma · Bedesten</motion.span>
             <motion.h1 {...fadeUp(0.1)}>
@@ -360,7 +412,7 @@ export default function Home() {
         )}
 
         <LayoutGroup>
-          {researches.map((research, index) => (
+          {mode === "research" && researches.map((research, index) => (
             <motion.div
               className="thread"
               key={index}
@@ -377,13 +429,13 @@ export default function Home() {
                 <span className="eyebrow">Soru</span>
                 <p>{research.question}</p>
               </motion.div>
-              <AnswerView answer={research.answer} />
+              <AnswerView prefix={`research-${index + 1}`} answer={research.answer} />
             </motion.div>
           ))}
         </LayoutGroup>
 
         <AnimatePresence>
-          {error && (
+          {mode === "research" && error && (
             <motion.div
               className={`alert${error.isRateLimit ? " alert-rate" : ""}`}
               role="alert"

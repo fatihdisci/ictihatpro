@@ -1,11 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { getDecisionDocument, searchDecisions, verifyDecisionDocument } from "../lib/bedesten";
+import { lookupDecision } from "../lib/decision-lookup";
 import { getLegislationDocument, searchLegislation } from "../lib/mevzuat";
 import { relevantLegislationArticles } from "../lib/legal-search";
 
 const live = process.env.LIVE_BEDESTEN === "1" ? describe : describe.skip;
 
 live("Bedesten canlı uyumluluk", () => {
+  it.each([
+    ["Yargıtay 12. HD, E. 2022/9482, K. 2023/3369, T. 15.05.2023", "931940300"],
+    ["Danıştay 8. Daire, E. 2016/5917, K. 2021/1583", "668583300"],
+    ["İstanbul BAM 12. HD, E. 2020/22, K. 2022/1086", "1046347400"],
+    ["Kanun Yararına Bozma Kararları · 3. Ceza Dairesi, 2016/15778 E., 2016/18282 K.", "287124400"],
+  ])("künyeden bilinen kararı bulup yayımlanmış metnin tamamını getirir: %s", async (citation, id) => {
+    const lookup = await lookupDecision(citation);
+    expect(lookup.status).toBe("found");
+    if (lookup.status !== "found") throw new Error("Beklenen karar doğrulanamadı");
+    expect(lookup.decision.documentId).toBe(id);
+    const direct = await getDecisionDocument(id);
+    expect(lookup.document.text).toBe(direct.text);
+  }, 90_000);
+
   it(
     "arama sonucunu indirip kimlik numaralarını metinde doğrular",
     async () => {

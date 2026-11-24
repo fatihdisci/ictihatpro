@@ -1,9 +1,30 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { kvIncrementWindow } from "../lib/kv";
+import { kvIncrementWindow, kvSetJson } from "../lib/kv";
 
 beforeEach(() => {
   vi.stubEnv("UPSTASH_REDIS_REST_URL", "https://kv.example.invalid");
   vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", "test");
+});
+
+describe("paylaşılan belge önbelleği", () => {
+  it.each(["ğ".repeat(460_000), '"'.repeat(230_000)])(
+    "UTF-8 ve JSON kaçışları dahil sınırı aşan gövdeyi Redis'e göndermez",
+    async (text) => {
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      await kvSetJson("decision:1", { text }, 60);
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it("sınıra sığan belgeyi ve TTL değerini Redis'e gönderir", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json([{ result: "OK" }]));
+    vi.stubGlobal("fetch", fetch);
+    await kvSetJson("decision:1", { text: "Çekişmeli boşanma" }, 60);
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual([
+      ["SET", "decision:1", '{"text":"Çekişmeli boşanma"}', "EX", 60],
+    ]);
+  });
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 

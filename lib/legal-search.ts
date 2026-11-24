@@ -158,6 +158,58 @@ function rank(articles: Article[], groups: string[][], requireEveryGroup: boolea
     .sort((a, b) => b.score - a.score || a.start - b.start);
 }
 
+// Normalleştirme boşlukları birleştirir ve kimi Unicode dizilerini kısaltır.
+// Bulunan konumu, alıntıdaki özgün sözcüğün başlangıcına geri taşı.
+function originalOffsets(body: string, offsets: number[]): number[] {
+  const sorted = [...new Set(offsets.filter((offset) => offset >= 0))].sort((a, b) => a - b);
+  const mapped = new Map<number, number>();
+  let normalizedStart = 0;
+  let next = 0;
+  for (const word of body.matchAll(/\S+/gu)) {
+    const end = normalizedStart + normalizeLegalText(word[0]).length;
+    while (next < sorted.length && sorted[next] < end) {
+      mapped.set(sorted[next++], word.index);
+    }
+    if (next === sorted.length) break;
+    normalizedStart = end + 1;
+  }
+  return offsets.map((offset) => mapped.get(offset) ?? -1);
+}
+
+function articleExcerpt(text: string, groups: string[][], limit: number): string {
+  if (text.length <= limit) return text;
+  const leading = text.slice(0, limit);
+  const normalizedLeading = normalizeLegalText(leading);
+  const normalizedArticle = normalizeLegalText(text);
+  if (groups.every((group) =>
+    group.some((term) => normalizedLeading.includes(term)) ||
+    group.every((term) => !normalizedArticle.includes(term))
+  )) return leading;
+
+  const groupsWithMatches = groups
+    .map((group) => group.map((term) => normalizedArticle.indexOf(term)).filter((index) => index >= 0))
+    .filter((hits) => hits.length > 0);
+  const offsets = originalOffsets(text, groupsWithMatches.map((hits) => Math.min(...hits)))
+    .filter((offset) => offset >= 0);
+  const separator = "\n\n[…]\n\n";
+  const headingLength = Math.min(350, Math.floor(limit / 4));
+  const passageLength = Math.floor((limit - headingLength - separator.length * offsets.length) / offsets.length);
+  if (passageLength < 75) return leading;
+  const passages = offsets
+    .map((offset) => {
+      const start = Math.max(0, offset - Math.min(350, Math.floor(passageLength / 4)));
+      return { start, end: start + passageLength };
+    })
+    .sort((a, b) => a.start - b.start);
+  const spans = [{ start: 0, end: headingLength }];
+  for (const passage of passages) {
+    const previous = spans[spans.length - 1];
+    if (previous.end >= passage.start) previous.end = Math.max(previous.end, passage.end);
+    else spans.push(passage);
+  }
+  return spans.map(({ start, end }) => text.slice(start, end).trim()).join(separator);
+}
+
 /** AND koşulları sessizce OR'a gevşetilmez; yalnızca eşleşen maddeler seçilir. */
 export function selectLegislationArticles(body: string, query: string, maxArticles = 4, maxChars = 9000): { text: string; complete: boolean } {
   const articles = splitArticles(body);
@@ -165,10 +217,12 @@ export function selectLegislationArticles(body: string, query: string, maxArticl
   if (articles.length === 0 || groups.length === 0) return { text: "", complete: true };
   const requireEveryGroup = /\s+AND\s+/i.test(query);
   const chosen = rank(articles, groups, requireEveryGroup).slice(0, maxArticles).sort((a, b) => a.start - b.start);
-  const combined = chosen.map((article) => article.text.slice(0, 3000)).join("\n\n---\n\n");
+  const separator = "\n\n---\n\n";
+  const limit = Math.min(3000, Math.floor((maxChars - separator.length * (chosen.length - 1)) / chosen.length));
+  if (chosen.length === 0 || limit <= 0) return { text: "", complete: chosen.length === 0 };
   return {
-    text: combined.slice(0, maxChars).trim(),
-    complete: chosen.every((article) => article.text.length <= 3000) && combined.length <= maxChars,
+    text: chosen.map((article) => articleExcerpt(article.text, groups, limit)).join(separator).trim(),
+    complete: chosen.every((article) => article.text.length <= limit),
   };
 }
 
@@ -181,6 +235,7 @@ export function focusedExcerpt(body: string, focus: string, maxChars = 3600): st
   const first = distinctiveTerms(focus)
     .flatMap((term) => termForms(term).map((form) => lower.indexOf(form)))
     .find((index) => index >= 0) ?? 0;
-  const start = Math.max(0, first - 700);
+  const [original] = originalOffsets(body, [first]);
+  const start = Math.max(0, original - Math.min(700, Math.floor(maxChars / 4)));
   return body.slice(start, start + maxChars).trim();
 }

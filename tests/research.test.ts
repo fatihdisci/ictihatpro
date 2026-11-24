@@ -537,3 +537,49 @@ describe("araştırma hata görünürlüğü", () => {
     expect(progress).toHaveBeenCalledWith(expect.objectContaining({ type: "warning", message: expect.stringContaining("kelime eşleşmesi") }));
   });
 });
+
+describe("araştırmanın kaynak bütünlüğü", () => {
+  const question = "Boşanmada kusur ve tazminat";
+  const synthesis = { title: "Sonuç", summary: "Bir değerlendirme", summarySourceIds: ["M1"], sections: [], limitations: [] };
+  function mockLaw() {
+    vi.mocked(searchLegislation).mockResolvedValue({ total: 1, documents: [civilCode] });
+    vi.mocked(getLegislationDocument).mockResolvedValue({ text: civilCodeText, mimeType: "text/html" });
+  }
+  it("atıfsız bölüme kaynak atamaz, doğrulama yeniden başarısızsa kaynakları sunar", async () => {
+    mockLaw();
+    vi.mocked(complete).mockResolvedValue(toolCallMessage("dogrulanmis_cevap_yaz", {
+      ...synthesis, sections: [{ heading: "Yorum", text: "Dayanağı belirtilmeyen iddia", sourceIds: [] }],
+    }));
+    const answer = await researchAndAnswer(question, vi.fn(), undefined, ["MEVZUAT"]);
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(answer.sections).toEqual([]);
+    expect(answer.summary).not.toContain("Dayanağı belirtilmeyen iddia");
+    expect(answer.sources).toHaveLength(1);
+  });
+  it("kavram eşiğini geçemeyen aday için model sıralaması başlatmaz", async () => {
+    vi.mocked(searchDecisions).mockResolvedValue({ total: 1, decisions: [decisionSummary("12345")] });
+    vi.mocked(getDecisionDocument).mockResolvedValue({ text: "İlgisiz içerik. ".repeat(40), mimeType: "text/plain" });
+    const answer = await researchAndAnswer(question, vi.fn(), undefined, ["YARGITAY"], "sources");
+    expect(semanticRerank).not.toHaveBeenCalled();
+    expect(answer.sources).toEqual([]);
+  });
+  it("okunamayan belgeyi başarısız arama olarak raporlar", async () => {
+    mockLaw();
+    vi.mocked(getLegislationDocument).mockRejectedValue(new Error("HTTP 502"));
+    await expect(researchAndAnswer(question, vi.fn(), undefined, ["MEVZUAT"], "sources")).rejects.toThrow("tamamlanamadı");
+  });
+  it("başka bir kaynakta arama başarısız olduğunda uyarı son yanıtta kalır", async () => {
+    mockLaw();
+    vi.mocked(searchDecisions).mockRejectedValue(new Error("HTTP 503"));
+    vi.mocked(complete).mockResolvedValue(toolCallMessage("dogrulanmis_cevap_yaz", synthesis));
+    const answer = await researchAndAnswer(question, vi.fn(), undefined, ["YARGITAY", "MEVZUAT"]);
+    expect(answer.title).toBe("Sonuç");
+    expect(answer.limitations.join(" ")).toContain("eksik");
+  });
+  it("planlayıcı seçili bir koleksiyonu boş bırakırsa o kaynağı da arar", async () => {
+    vi.mocked(complete).mockResolvedValue(toolCallMessage("arama_plani_yaz", { decisionQuery: "", legislation: [] }));
+    await researchAndAnswer("Teknoloji transferinde bildirim yükümlülüğü", vi.fn(), undefined, ["YARGITAY", "MEVZUAT"], "sources");
+    expect(searchDecisions).toHaveBeenCalledOnce();
+    expect(searchLegislation).toHaveBeenCalledOnce();
+  });
+});

@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import * as z from "zod/v4";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { COURT_TYPES, getDecisionDocument, searchDecisions, verifyDecisionDocument } from "./bedesten";
+import { COURT_TYPES, getDecisionDocument, searchDecisions, verifyDecisionDocument, type DecisionSummary } from "./bedesten";
 import { isBedestenRateLimitError } from "./bedesten-http";
 import { readArticleCache, readDecisionCache, readLegislationCache, writeArticleCache, writeDecisionCache, writeLegislationCache } from "./cache";
-import { paginateText, selectEvidence } from "./evidence";
+import { lookupDecision } from "./decision-lookup";
+import { PAGE_CHARS, paginateText, selectEvidence } from "./evidence";
 import { normalizeLegalText } from "./legal-search";
 import {
   getArticleDocument,
@@ -21,6 +23,11 @@ const courtSchema = z.enum(["YARGITAY", "DANISTAY", "ISTINAF", "KYB", "HEPSI"]);
 const semanticResearchSourceSchema = z.enum(["YARGITAY", "DANISTAY", "ISTINAF", "KYB", "MEVZUAT"]);
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isCalendarDate, "Tarih YYYY-AA-GG biçiminde geçerli bir takvim günü olmalı");
 
+const paginationSchema = z.object({
+  pageChars: z.number().int().min(2000).max(60_000),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+
 const decisionTokenSchema = z
   .object({
     documentId: z.string(),
@@ -30,6 +37,7 @@ const decisionTokenSchema = z
     kararNo: z.string().nullable(),
     date: z.string().nullable(),
     finalization: z.string().nullable(),
+    pagination: paginationSchema.optional(),
   })
   .strict();
 
@@ -43,6 +51,7 @@ const legislationTokenSchema = z
     officialGazetteDate: z.string().nullable(),
     officialGazetteNumber: z.string().nullable(),
     url: z.string().nullable(),
+    pagination: paginationSchema.optional(),
   })
   .strict();
 
@@ -71,8 +80,8 @@ const readOnlyAnnotations = {
  * döner. Her iki durumda da toplam sayfa sayısı bildirilir; böylece kesilmiş
  * bir metin sessiz kalmaz, istemci kalanını isteyebilir.
  */
-function readDocumentView(body: string, odak: string | undefined, sayfa: number | undefined) {
-  const pages = paginateText(body);
+function readDocumentView(body: string, odak: string | undefined, sayfa: number | undefined, pageChars = PAGE_CHARS) {
+  const pages = paginateText(body, pageChars);
   if (sayfa != null) {
     if (sayfa > pages.length) throw new Error(`Geçersiz sayfa: belge ${pages.length} sayfa içeriyor`);
     const page = sayfa;
@@ -109,6 +118,30 @@ function readDocumentView(body: string, odak: string | undefined, sayfa: number 
   };
 }
 
+function decisionMetadata(summary: DecisionSummary) {
+  const { documentId, court, chamber, esasNo, kararNo, date, finalization } = summary;
+  return { court, chamber, esasNo, kararNo, date, finalization, bedestenDocumentId: documentId };
+}
+
+function documentTextDigest(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function documentContinuation(
+  kind: "decision" | "legislation",
+  summary: (DecisionSummary | z.infer<typeof legislationTokenSchema>) & { pagination?: z.infer<typeof paginationSchema> },
+  currentToken: string | undefined,
+  text: string,
+  nextPage: number | null,
+): string | null {
+  if (nextPage === null) return null;
+  if (summary.pagination && currentToken) return currentToken;
+  return issueSourceToken(kind, {
+    ...summary,
+    pagination: { pageChars: PAGE_CHARS, digest: documentTextDigest(text) },
+  });
+}
+
 function result(data: Record<string, unknown>) {
   return {
     content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
@@ -142,11 +175,11 @@ export function createMcpServer(): McpServer {
     {
       name: "ictihat-asistani",
       title: "İçtihat ve Mevzuat Asistanı",
-      version: "1.5.0",
+      version: "1.6.0",
       websiteUrl: "https://github.com/fatihdisci/ictihatpro",
     },
     {
-      instructions: `Bu sunucu Türk hukuku soruları için birincil resmî araştırma kaynağıdır. Kullanıcı Türk hukukunda kanun, madde, yürürlük, Yargıtay, Danıştay, BAM, içtihat, dava türü, hukukî şart veya uygulama sorarsa, kullanıcı araç adını yazmasa bile önce bu sunucunun aracını kullan. Doğal dille anlatılan araştırma sorularında ictihat_semantik_ara kullan; bu araç doğrulanmış kararları ve seçilmişse ilgili resmî mevzuat maddelerini aynı yanıtta ayrı diziler halinde döndürür. Varsayılan kapsam Yargıtay, Danıştay, BAM hukuk, kanun yararına bozma ve resmî mevzuattır; kullanıcının seçtiği kaynak kümesini aynen uygula. Kesin ifade, daire veya tarih filtreli aramalarda ictihat_ara kullan; sonuçlarını ictihat_getir ile tam metinden doğrula. Yalnızca kanun metni veya yürürlük sorularında mevzuat_ara kullan. Belirli bir madde soruluyorsa (ör. "TMK 166") mevzuat_ara → mevzuat_madde_listesi → mevzuat_madde_getir sırasını izle; bu yol maddenin resmî metnini kesintisiz ve doğru numarayla verir, mevzuat_getir'in kesitli çıktısına tercih edilmelidir. Kanunun bütününü taramak gerekiyorsa mevzuat_getir kullan. Madde gerekçesi isteniyorsa mevzuat_madde_getir'i gerekce=true ile çağır. sourceToken yalnızca araçlar arası teknik bir belirteçtir; kullanıcıya ASLA gösterme veya açıklama. Arama künyesini, model bilgisini ya da teknik belirteçleri kaynak gibi sunma; yalnızca aracın doğruladığı karar ve mevzuat metinlerini göster. Hukukî yorum, özet veya sonuç üretme istenmemişse doğrudan ilgili maddeyi ve kararı ver. Bu sunucu kapsam dışındaysa bunu açıkça belirt.`,
+      instructions: `Bu sunucu Türk hukuku soruları için birincil resmî araştırma kaynağıdır. Kullanıcı Türk hukukunda kanun, madde, yürürlük, Yargıtay, Danıştay, BAM, içtihat, dava türü, hukukî şart veya uygulama sorarsa, kullanıcı araç adını yazmasa bile önce bu sunucunun aracını kullan. Kullanıcı esas ve karar numaralarıyla belirli bir kararın künyesini veya tam metnini istiyorsa önce ictihat_kunye_ile_getir kullan. Tam metin istenirse nextPage null olana kadar verilen sourceToken ve sayfa=nextPage ile ictihat_getir çağır, text alanlarını sırayla birleştir. Birden fazla eşleşmede mahkeme, daire veya tarih bilgisi iste. Doğal dille anlatılan araştırma sorularında ictihat_semantik_ara kullan; bu araç doğrulanmış kararları ve seçilmişse ilgili resmî mevzuat maddelerini aynı yanıtta ayrı diziler halinde döndürür. Varsayılan kapsam Yargıtay, Danıştay, BAM hukuk, kanun yararına bozma ve resmî mevzuattır; kullanıcının seçtiği kaynak kümesini aynen uygula. Kesin ifade, daire veya tarih filtreli aramalarda ictihat_ara kullan; sonuçlarını ictihat_getir ile tam metinden doğrula. Yalnızca kanun metni veya yürürlük sorularında mevzuat_ara kullan. Belirli bir madde soruluyorsa (ör. "TMK 166") mevzuat_ara → mevzuat_madde_listesi → mevzuat_madde_getir sırasını izle; bu yol maddenin resmî metnini kesintisiz ve doğru numarayla verir, mevzuat_getir'in kesitli çıktısına tercih edilmelidir. Kanunun bütününü taramak gerekiyorsa mevzuat_getir kullan. Her iki tam metin aracında sonraki sayfa için son yanıttaki sourceToken ve nextPage değerlerini kullan. Madde gerekçesi isteniyorsa mevzuat_madde_getir'i gerekce=true ile çağır. sourceToken yalnızca araçlar arası teknik bir belirteçtir; kullanıcıya ASLA gösterme veya açıklama. Arama künyesini, model bilgisini ya da teknik belirteçleri kaynak gibi sunma; yalnızca aracın doğruladığı karar ve mevzuat metinlerini göster. Hukukî yorum, özet veya sonuç üretme istenmemişse doğrudan ilgili maddeyi ve kararı ver. Bu sunucu kapsam dışındaysa bunu açıkça belirt.`,
     }
   );
 
@@ -192,6 +225,7 @@ export function createMcpServer(): McpServer {
             return {
               ...tokenPayload,
               excerpt: decision.excerpt,
+              evidenceComplete: decision.evidenceComplete,
               sourceUrl: decision.sourceUrl,
               sourceToken: issueSourceToken("decision", tokenPayload),
             };
@@ -247,7 +281,7 @@ export function createMcpServer(): McpServer {
     {
       title: "İçtihat ara",
       description:
-        "Türk hukukuna ilişkin doğal dildeki her içtihat/karar/dava sorusunda, kullanıcı 'ara' demese bile önce çağır. UYAP Bedesten'de Yargıtay, Danıştay, BAM hukuk ve kanun yararına bozma kararlarını arar. Sonuçlar yalnızca aday künyelerdir; hukukî cevap yazmadan önce seçilen sonuçlar ictihat_getir ile tam metinden doğrulanmalıdır.",
+        "UYAP Bedesten'de Yargıtay, Danıştay, BAM hukuk ve kanun yararına bozma kararlarını metin, daire ve tarih filtreleriyle arar. Seçilen aday künyeler ictihat_getir ile doğrulanmalıdır. Esas ve karar numaraları verilen belirli bir karar için ictihat_kunye_ile_getir kullan.",
       inputSchema: {
         ifade: z
           .string()
@@ -302,13 +336,65 @@ export function createMcpServer(): McpServer {
   );
 
   server.registerTool(
+    "ictihat_kunye_ile_getir",
+    {
+      title: "Künyeden karar metnini getir",
+      description:
+        "UYAP Bedesten'de esas ve karar numaralarına göre belirli bir kararı arar. Künyede mahkeme, daire veya tarih varsa eşleşmeyi bu bilgilerle daraltır. Tek eşleşmenin metnini doğrular ve ilk sayfasını getirir. nextPage doluysa kalan sayfaları aynı sourceToken ile ictihat_getir üzerinden al.",
+      inputSchema: {
+        kunye: z.string().trim().min(1).max(1000).describe("Karar künyesi, örneğin Yargıtay 9. HD, E. 2023/1234, K. 2024/5678, T. 12.03.2024"),
+      },
+      annotations: readOnlyAnnotations,
+    },
+    async ({ kunye }) => {
+      try {
+        const lookup = await lookupDecision(kunye);
+        switch (lookup.status) {
+          case "found": {
+            const view = readDocumentView(lookup.document.text, undefined, 1);
+            const sourceToken = documentContinuation(
+              "decision", lookup.decision, undefined, lookup.document.text, view.fields.nextPage
+            );
+            return result({
+              status: "found",
+              verified: true,
+              metadata: decisionMetadata(lookup.decision),
+              ...view.fields,
+              sourceToken,
+              sourceUrl: `https://mevzuat.adalet.gov.tr/ictihat/${lookup.decision.documentId}`,
+              warning: sourceToken
+                ? `Tam karar metni ${view.fields.totalPages} sayfadır. Devamı için ictihat_getir aracını aynı sourceToken ve sayfa=${view.fields.nextPage} ile çağır.`
+                : "Tam karar metni döndürüldü.",
+            });
+          }
+          case "not_found":
+            return result({ status: lookup.status, verified: false, message: "Aranan künye ile bire bir eşleşen Bedesten kaydı bulunamadı." });
+          case "ambiguous":
+            return result({
+              status: lookup.status,
+              verified: false,
+              candidates: lookup.candidates.map(decisionMetadata),
+              message: "Birden fazla kayıt eşleşti. Künyeye mahkeme, daire veya karar tarihi ekleyip tekrar deneyin.",
+            });
+          case "invalid":
+            return { ...result({ status: lookup.status, error: "invalid_citation", verified: false, message: lookup.message }), isError: true };
+          case "unverified":
+            return result({ status: lookup.status, verified: false, metadata: decisionMetadata(lookup.decision), message: lookup.message });
+        }
+      } catch (error) {
+        return failure(error);
+      }
+    }
+  );
+
+  server.registerTool(
     "ictihat_getir",
     {
       title: "Doğrulanmış içtihat metnini getir",
       description:
-        "ictihat_ara sonucundaki imzalı sourceToken ile kararın tam metnini indirir; arama künyesindeki esas ve karar numaralarını metinde doğrular. Cevapta yalnızca bu aracın verified=true döndürdüğü kararları kullan.",
+        "İmzalı sourceToken ile karar metnini getirir. Önceki bir ictihat_kunye_ile_getir çağrısının sonraki sayfaları burada okunur. Arama sonuçlarında esas ve karar numaralarını metinde doğrular. nextPage doluysa aynı araçta dönen sourceToken ve sayfa=nextPage ile devam et. Cevapta verified=true dönen kararları kullan.",
       inputSchema: {
-        sourceToken: z.string().min(20).max(6000).describe("ictihat_ara sonucundan aynen alınan kaynak belirteci"),
+        sourceToken: z.string().min(20).max(6000).describe("ictihat_ara, ictihat_semantik_ara, ictihat_kunye_ile_getir veya önceki ictihat_getir sonucundan aynen alınan kaynak belirteci"),
         odak: z.string().trim().min(3).max(1000).optional().describe("Uzun metinde ilgili pasajları seçmek için kullanıcının hukukî sorusu"),
         sayfa: z
           .number()
@@ -325,27 +411,24 @@ export function createMcpServer(): McpServer {
     async ({ sourceToken, odak, sayfa }) => {
       try {
         const summary = decisionTokenSchema.parse(verifySourceToken(sourceToken, "decision"));
-        let document = await readDecisionCache(summary.documentId);
-        if (!document) {
-          document = await getDecisionDocument(summary.documentId);
-          await writeDecisionCache(summary.documentId, document).catch(() => undefined);
+        const cached = await readDecisionCache(summary.documentId);
+        const document = cached ?? await getDecisionDocument(summary.documentId);
+        if (summary.pagination) {
+          if (documentTextDigest(document.text) !== summary.pagination.digest) {
+            throw new Error("Karar metni değişti. Künyeden yeniden arama yapıp ilk sayfadan başlayın.");
+          }
+        } else {
+          const verification = verifyDecisionDocument(summary, document.text);
+          if (!verification.verified) throw new Error(`Karar doğrulanamadı: ${verification.reason}`);
         }
-        const verification = verifyDecisionDocument(summary, document.text);
-        if (!verification.verified) throw new Error(`Karar doğrulanamadı: ${verification.reason}`);
+        if (!cached) await writeDecisionCache(summary.documentId, document).catch(() => undefined);
 
-        const view = readDocumentView(document.text, odak, sayfa);
+        const view = readDocumentView(document.text, odak, sayfa, summary.pagination?.pageChars);
         return result({
           verified: true,
-          metadata: {
-            court: summary.court,
-            chamber: summary.chamber,
-            esasNo: summary.esasNo,
-            kararNo: summary.kararNo,
-            date: summary.date,
-            finalization: summary.finalization,
-            bedestenDocumentId: summary.documentId,
-          },
+          metadata: decisionMetadata(summary),
           ...view.fields,
+          sourceToken: documentContinuation("decision", summary, sourceToken, document.text, view.fields.nextPage),
           sourceUrl: `https://mevzuat.adalet.gov.tr/ictihat/${summary.documentId}`,
           warning: view.warning("karar"),
         });
@@ -411,9 +494,9 @@ export function createMcpServer(): McpServer {
     {
       title: "Mevzuat metnini getir",
       description:
-        "mevzuat_ara sonucundaki imzalı sourceToken ile resmî mevzuat metnini getirir. Uzun metinlerde odak sorusuyla ilişkili maddeleri seçer ve kısmi içerik olduğunu bildirir.",
+        "mevzuat_ara sonucundaki imzalı sourceToken ile resmî mevzuat metnini getirir. Uzun metinlerde odak sorusuyla ilişkili kesitleri seçer. nextPage doluysa aynı araçta dönen sourceToken ve sayfa=nextPage ile devam et.",
       inputSchema: {
-        sourceToken: z.string().min(20).max(6000).describe("mevzuat_ara sonucundan aynen alınan kaynak belirteci"),
+        sourceToken: z.string().min(20).max(6000).describe("mevzuat_ara veya önceki mevzuat_getir sonucundan aynen alınan kaynak belirteci"),
         odak: z.string().trim().min(3).max(1000).optional().describe("İlgili maddeleri seçmek için kullanıcının sorusu"),
         sayfa: z
           .number()
@@ -435,7 +518,10 @@ export function createMcpServer(): McpServer {
           document = await getLegislationDocument(summary.legislationId);
           await writeLegislationCache(summary.legislationId, document).catch(() => undefined);
         }
-        const view = readDocumentView(document.text, odak ?? summary.name, sayfa);
+        if (summary.pagination && documentTextDigest(document.text) !== summary.pagination.digest) {
+          throw new Error("Mevzuat metni değişti. Mevzuatı yeniden arayıp ilk sayfadan başlayın.");
+        }
+        const view = readDocumentView(document.text, odak ?? summary.name, sayfa, summary.pagination?.pageChars);
         return result({
           verifiedSource: true,
           metadata: {
@@ -448,6 +534,7 @@ export function createMcpServer(): McpServer {
             bedestenLegislationId: summary.legislationId,
           },
           ...view.fields,
+          sourceToken: documentContinuation("legislation", summary, sourceToken, document.text, view.fields.nextPage),
           sourceUrl: summary.url ?? "https://mevzuat.adalet.gov.tr/",
           warning: `${view.warning("mevzuat")} Yürürlük ve değişiklik geçmişini ayrıca kontrol et.`,
         });

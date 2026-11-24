@@ -15,7 +15,7 @@ describe("MCP sunucusu", () => {
     else process.env.SESSION_SECRET = originalSecret;
   });
 
-  it("karar ve mevzuatı birlikte araştıran yedi salt-okunur hukuk aracını protokol üzerinden listeler", async () => {
+  it("sekiz salt-okunur hukuk aracını protokol üzerinden listeler", async () => {
     const server = createMcpServer();
     const client = new Client({ name: "ictihat-test-client", version: "1.0.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -26,6 +26,7 @@ describe("MCP sunucusu", () => {
     expect(listed.tools.map((tool) => tool.name)).toEqual([
       "ictihat_semantik_ara",
       "ictihat_ara",
+      "ictihat_kunye_ile_getir",
       "ictihat_getir",
       "mevzuat_ara",
       "mevzuat_getir",
@@ -43,6 +44,7 @@ describe("MCP sunucusu", () => {
     }
     const chamber = listed.tools.find((tool) => tool.name === "ictihat_ara")?.inputSchema.properties?.daire as { maxLength?: number };
     expect(chamber.maxLength).toBe(200);
+    expect(client.getInstructions()).toContain("önce ictihat_kunye_ile_getir kullan");
     expect(client.getInstructions()).toContain("sourceToken yalnızca araçlar arası teknik bir belirteçtir");
     await client.close();
     await server.close();

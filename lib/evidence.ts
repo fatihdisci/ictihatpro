@@ -31,8 +31,13 @@ export function paginateText(body: string, pageSize = PAGE_CHARS): string[] {
     }
     // Sayfanın son %40'lık diliminde bir satır sonu varsa oradan böl.
     const earliest = cursor + Math.floor(pageSize * 0.6);
-    const boundary = body.lastIndexOf("\n", target);
-    const cut = boundary > earliest ? boundary + 1 : target;
+    const boundary = body.lastIndexOf("\n", target - 1);
+    let cut = boundary >= earliest ? boundary + 1 : target;
+    // UTF-16 çiftini tek sayfada tut. Tek birimlik sayfada çiftin tamamı sığmaz.
+    if (body.charCodeAt(cut - 1) >= 0xd800 && body.charCodeAt(cut - 1) <= 0xdbff &&
+        body.charCodeAt(cut) >= 0xdc00 && body.charCodeAt(cut) <= 0xdfff) {
+      cut += cut - cursor === 1 ? 1 : -1;
+    }
     pages.push(body.slice(cursor, cut));
     cursor = cut;
   }
@@ -42,26 +47,46 @@ export function paginateText(body: string, pageSize = PAGE_CHARS): string[] {
 export function selectEvidence(body: string, focus: string, maxChars = 60_000): { text: string; complete: boolean } {
   if (body.length <= maxChars) return { text: body, complete: true };
 
-  const chunks = [body.slice(0, 10_000), body.slice(-12_000)];
+  const separator = maxChars >= 500 ? "\n\n--- [aynı belgenin başka bölümü] ---\n\n" : "…";
+  // Küçük bütçede bile belgenin başlangıcı, sonu ve odak için yer ayır.
+  if (maxChars < 8) return { text: body.slice(0, maxChars), complete: false };
+  const contextSize = Math.floor(maxChars / 5);
+  const focusBudget = maxChars - 2 * (contextSize + separator.length);
+  const windowSize = Math.min(10_000, Math.max(1, Math.floor(focusBudget / 4) - separator.length));
+  const tailStart = body.length - contextSize;
   const lower = body.toLocaleLowerCase("tr-TR");
-  const buckets = new Set<number>();
-  for (const term of focusTerms(focus)) {
-    let from = 0;
-    for (let hit = 0; hit < 4; hit += 1) {
-      const index = lower.indexOf(term, from);
-      if (index < 0) break;
-      const start = Math.max(0, index - 3500);
-      const bucket = Math.floor(start / 4000);
-      if (!buckets.has(bucket)) {
-        buckets.add(bucket);
-        chunks.push(body.slice(start, start + 7500));
-      }
-      from = index + term.length;
+  const terms = focusTerms(focus).map((term) => ({ term, offset: contextSize }));
+  const ranges: Array<{ start: number; end: number }> = [];
+  let spent = 0;
+
+  // Önce her terimin bir eşleşmesini al, ardından aynı terimin sonraki
+  // yerlerine bak. Önceki kesitlerle çakışan yerleri yeniden ekleme.
+  for (let round = 0; round < 4; round += 1) {
+    for (const term of terms) {
+      const size = Math.min(windowSize, focusBudget - spent - separator.length);
+      if (size < term.term.length) continue;
+      const index = lower.indexOf(term.term, term.offset);
+      if (index < 0 || index + term.term.length > tailStart) continue;
+      term.offset = index + term.term.length;
+      if (ranges.some(({ start, end }) => start < term.offset && end > index)) continue;
+
+      const start = Math.max(contextSize, index - Math.floor((size - term.term.length) / 2));
+      const end = Math.min(tailStart, start + size);
+      if (ranges.some((range) => range.start < end && range.end > start)) continue;
+      ranges.push({ start, end });
+      spent += end - start + separator.length;
     }
   }
 
+  const remaining = maxChars - spent - separator.length;
+  const firstMatch = Math.min(...ranges.map(({ start }) => start), tailStart);
+  const lastMatch = Math.max(...ranges.map(({ end }) => end), contextSize);
+  const headSize = Math.min(firstMatch, Math.floor(remaining / 2));
+  const tailSize = Math.min(body.length - lastMatch, remaining - headSize);
+  ranges.push({ start: 0, end: headSize }, { start: body.length - tailSize, end: body.length });
+
   return {
-    text: chunks.join("\n\n--- [aynı belgenin başka bölümü] ---\n\n").slice(0, maxChars),
+    text: ranges.sort((a, b) => a.start - b.start).map(({ start, end }) => body.slice(start, end)).join(separator),
     complete: false,
   };
 }

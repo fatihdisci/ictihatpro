@@ -110,7 +110,11 @@ export async function searchLegislation(params: {
 
   type Raw = { mevzuatList?: Array<Record<string, unknown>>; total?: number };
   const result = await post<Raw>("/searchDocuments", data, true);
-  const documents = (result.mevzuatList ?? [])
+  if (!Array.isArray(result.mevzuatList) || result.total == null ||
+      !Number.isSafeInteger(Number(result.total)) || Number(result.total) < 0) {
+    throw new Error("Bedesten mevzuat aramasında eksik sonuç bilgisi döndürdü.");
+  }
+  const documents = result.mevzuatList
     .map((item): LegislationSummary | null => {
       const legislationId = value(item.mevzuatId);
       const name = value(item.mevzuatAdi);

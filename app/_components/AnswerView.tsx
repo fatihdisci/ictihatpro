@@ -16,12 +16,12 @@ const sheetEnter = {
   transition: { ...spring.glide, opacity: { duration: 0.22 } },
 };
 
-function Cites({ ids, variant }: { ids: string[]; variant?: "margin" }) {
+function Cites({ ids, prefix, variant }: { ids: string[]; prefix: string; variant?: "margin" }) {
   if (!ids.length) return null;
   return (
-    <span className={`cites${variant === "margin" ? " cites-margin" : ""}`} aria-label="Bu bölümün kaynakları">
+    <span className={`cites${variant === "margin" ? " cites-margin" : ""}`}>
       {ids.map((id) => (
-        <a key={id} href={`#source-${id}`} className="cite" aria-label={`Kaynak ${id}`}>
+        <a key={id} href={`#${prefix}-${id}`} className="cite" aria-label={`Kaynak ${id}`}>
           {id}
         </a>
       ))}
@@ -31,7 +31,7 @@ function Cites({ ids, variant }: { ids: string[]; variant?: "margin" }) {
 
 // Yaprak yükselerek belirir; iç öğeler açık gecikmelerle sırayla canlanır
 // (variant yayılımına güvenmeden, HMR ile de tutarlı).
-export function AnswerView({ answer }: { answer: Answer }) {
+export function AnswerView({ answer, prefix }: { answer: Answer; prefix: string }) {
   const isEmpty = answer.sources.length === 0;
 
   if (answer.mode === "sources") {
@@ -98,7 +98,7 @@ export function AnswerView({ answer }: { answer: Answer }) {
                 <div className="source-list">
                   {legislation.map((source, index) => (
                     <motion.div key={`${source.kind}-${source.id}`} {...fadeUp(0.2 + index * 0.04, 10)}>
-                      <SourceCard source={source} />
+                      <SourceCard anchorId={`${prefix}-${source.id}`} source={source} />
                     </motion.div>
                   ))}
                 </div>
@@ -113,7 +113,7 @@ export function AnswerView({ answer }: { answer: Answer }) {
                 <div className="source-list">
                   {decisions.map((source, index) => (
                     <motion.div key={`${source.kind}-${source.id}`} {...fadeUp(0.24 + index * 0.04, 10)}>
-                      <SourceCard source={source} />
+                      <SourceCard anchorId={`${prefix}-${source.id}`} source={source} />
                     </motion.div>
                   ))}
                 </div>
@@ -140,7 +140,7 @@ export function AnswerView({ answer }: { answer: Answer }) {
           <CopyButton text={`${answer.title}\n\n${answer.summary}`} title="Özeti kopyala" />
         </div>
         <Markdown>{answer.summary}</Markdown>
-        <Cites ids={answer.summarySourceIds} />
+        <Cites prefix={prefix} ids={answer.summarySourceIds} />
       </motion.div>
 
       {answer.sections.map((section, index) => (
@@ -154,7 +154,7 @@ export function AnswerView({ answer }: { answer: Answer }) {
               <Markdown>{section.text}</Markdown>
             </div>
           </div>
-          <Cites ids={section.sourceIds} variant="margin" />
+          <Cites prefix={prefix} ids={section.sourceIds} variant="margin" />
         </motion.section>
       ))}
 
@@ -172,12 +172,12 @@ export function AnswerView({ answer }: { answer: Answer }) {
       {answer.sources.length > 0 && (
         <motion.section className="sources" {...fadeUp(0.4)}>
           <div className="sources-head">
-            <h3>Doğrulanmış kararlar</h3>
+            <h3>Doğrulanmış kaynaklar</h3>
             <span className="meta muted">{answer.sources.length} kaynak</span>
           </div>
           <div className="source-list">
             {answer.sources.map((source) => (
-              <SourceCard source={source} key={source.id} />
+              <SourceCard anchorId={`${prefix}-${source.id}`} source={source} key={source.id} />
             ))}
           </div>
         </motion.section>

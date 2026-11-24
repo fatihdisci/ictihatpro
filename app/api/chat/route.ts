@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { assertTrustedOrigin, clientAddress, isAuthorized } from "@/lib/auth";
+import { readBoundedBody } from "@/lib/request-body";
 import { rateLimit } from "@/lib/rate-limit";
 import { RESEARCH_SOURCES, researchAndAnswer } from "@/lib/research";
 import { isBedestenRateLimitError } from "@/lib/bedesten-http";
@@ -39,25 +40,34 @@ export async function POST(request: Request) {
   let sources: z.infer<typeof requestSchema>["sources"];
   let model: string;
   try {
-    const body = requestSchema.parse(await request.json());
+    const raw = await readBoundedBody(request, 20_000);
+    if (raw === null) return Response.json({ error: "İstek çok büyük" }, { status: 413 });
+    const body = requestSchema.parse(JSON.parse(raw));
     question = body.question;
     sources = body.sources;
     model = body.model;
   } catch (error) {
-    const message = error instanceof z.ZodError ? "Soru 5-6000 karakter arasında olmalı" : "Geçersiz istek";
+    const field = error instanceof z.ZodError ? error.issues[0]?.path[0] : null;
+    const message = field === "question" ? "Soru 5–6000 karakter arasında olmalı" :
+      field === "model" ? "Geçersiz model seçimi" : field === "sources" ? "Geçersiz kaynak seçimi" : "Geçersiz istek";
     return Response.json({ error: message }, { status: 400 });
   }
 
   const encoder = new TextEncoder();
+  const cancellation = new AbortController();
+  const signal = AbortSignal.any([request.signal, cancellation.signal]);
   const stream = new ReadableStream<Uint8Array>({
+    cancel() { cancellation.abort(); },
     async start(controller) {
-      const send = (event: unknown) => controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      const send = (event: unknown) => {
+        if (!signal.aborted) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      };
       try {
         // Kaynaklar sunucuda doğrulandıktan sonra seçilen modelden kaynakla
         // sınırlı hukukî sentez alınır. "sources" kipi yalnızca MCP gibi
         // ham kaynak isteyen çağrılar içindir; burada kullanılması OpenAI
         // tamamlanma çağrısını ve kullanıcıya görünen analizi atlıyordu.
-        const answer = await researchAndAnswer(question, send, request.signal, sources, "analysis", model);
+        const answer = await researchAndAnswer(question, send, signal, sources, "analysis", model);
         send({ type: "answer", answer });
         send({ type: "done" });
       } catch (error) {
@@ -69,7 +79,7 @@ export async function POST(request: Request) {
           retryAfterSeconds: isBedestenRateLimitError(error) ? error.retryAfterSeconds : undefined,
         });
       } finally {
-        controller.close();
+        if (!cancellation.signal.aborted) controller.close();
       }
     },
   });

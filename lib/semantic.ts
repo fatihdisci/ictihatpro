@@ -29,15 +29,13 @@ export const DEFAULT_MIN_SCORE: Record<SemanticProvider, number> = {
 
 // text-embedding-3-* girdi başına 8.192 token kabul eder. Türkçe morfolojik
 // olarak zengin olduğundan karakter/token oranı düşüktür; güvenli kalmak için
-// girdi karakter bazında sınırlanır. Kararın başı konuyu, sonu hükmü taşıdığı
-// için orta kısım atılır, iki uç korunur.
-const MAX_EMBEDDING_CHARS = 11_000;
-
-function fitForEmbedding(text: string): string {
-  if (text.length <= MAX_EMBEDDING_CHARS) return text;
-  const head = Math.floor(MAX_EMBEDDING_CHARS * 0.6);
-  const tail = MAX_EMBEDDING_CHARS - head;
-  return `${text.slice(0, head)}\n\n[...]\n\n${text.slice(-tail)}`;
+// Girdinin başındaki künye, ortasındaki odak pasajı ve sonundaki hüküm korunur.
+function fitForRanking(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const separator = "\n\n[...]\n\n";
+  const section = Math.floor((limit - 2 * separator.length) / 3);
+  const middle = Math.floor((text.length - section) / 2);
+  return [text.slice(0, section), text.slice(middle, middle + section), text.slice(-section)].join(separator);
 }
 
 const RERANK_TOOL: DeepSeekTool = {
@@ -76,15 +74,15 @@ const rankingInFlight = new Map<string, Promise<SemanticRanking>>();
 const MAX_CACHE_ENTRIES = 40;
 
 function rankingKey(query: string, documents: SemanticDocument[]): string {
-  const provider = process.env.OPENAI_API_KEY ? "openai-with-deepseek-fallback" : "deepseek";
-  const hash = createHash("sha256");
-  hash.update(provider);
-  hash.update(query);
-  for (const document of documents) {
-    hash.update(document.id);
-    hash.update(document.text);
-  }
-  return hash.digest("hex");
+  return createHash("sha256").update(JSON.stringify([
+    Boolean(process.env.OPENAI_API_KEY),
+    Boolean(process.env.DEEPSEEK_API_KEY),
+    process.env.OPENAI_EMBEDDING_MODEL,
+    process.env.OPENAI_BASE_URL,
+    process.env.DEEPSEEK_MODEL_FAST,
+    query,
+    documents.map(({ id, title, text }) => [id, title, text]),
+  ])).digest("hex");
 }
 
 function rememberRanking(key: string, value: SemanticRanking): void {
@@ -102,7 +100,7 @@ function normalizedVector(value: unknown): number[] {
   }
   const vector = value as number[];
   const norm = Math.sqrt(vector.reduce((sum, item) => sum + item * item, 0));
-  if (norm === 0) throw new Error("Embedding servisi boş vektör döndürdü");
+  if (norm === 0 || !Number.isFinite(norm)) throw new Error("Embedding servisi geçersiz vektör döndürdü");
   return vector.map((item) => item / norm);
 }
 
@@ -124,7 +122,7 @@ async function rankWithOpenAI(
   // uzaya doğrudan gömülür.
   const inputs = [
     query,
-    ...documents.map((document) => fitForEmbedding(`${document.title ?? "Karar"}\n\n${document.text}`)),
+    ...documents.map((document) => fitForRanking(`${document.title ?? "Karar"}\n\n${document.text}`, 11_000)),
   ];
   const timeout = AbortSignal.timeout(90_000);
   const response = await fetch(`${baseUrl}/embeddings`, {
@@ -142,10 +140,18 @@ async function rankWithOpenAI(
     throw new Error(`Embedding servisi HTTP ${response.status}${detail ? ` — ${detail}` : ""}`);
   }
   const body = (await response.json()) as { data?: Array<{ index?: number; embedding?: unknown }> };
-  const vectors = [...(body.data ?? [])]
-    .sort((a, b) => Number(a.index ?? 0) - Number(b.index ?? 0))
-    .map((item) => normalizedVector(item.embedding));
-  if (vectors.length !== inputs.length) throw new Error("Embedding servisi eksik sonuç döndürdü");
+  if (!Array.isArray(body.data) || body.data.length !== inputs.length) {
+    throw new Error("Embedding servisi eksik sonuç döndürdü");
+  }
+  const vectors: number[][] = [];
+  for (const item of body.data) {
+    const index = item?.index;
+    if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 ||
+        index >= inputs.length || vectors[index]) {
+      throw new Error("Embedding servisi geçersiz sonuç sırası döndürdü");
+    }
+    vectors[index] = normalizedVector(item.embedding);
+  }
   const queryVector = vectors[0];
   return {
     provider: "openai-embedding",
@@ -164,7 +170,7 @@ async function rankWithDeepSeek(
   const blocks = documents
     .map(
       (document) =>
-        `<document id="${document.id}">\n${document.text.slice(0, 7000)}\n</document>`
+        `<document id="${document.id}">\n${fitForRanking(document.text, 7000)}\n</document>`
     )
     .join("\n\n");
   const response = await complete({
@@ -195,7 +201,10 @@ async function rankWithDeepSeek(
   const parsed = rerankSchema.parse(JSON.parse(raw));
   const scores = new Map<string, number>();
   for (const item of parsed.results) {
-    if (allowed.has(item.id)) scores.set(item.id, item.score / 100);
+    if (!allowed.has(item.id) || scores.has(item.id)) {
+      throw new Error("Semantik sıralayıcı geçersiz belge kimliği döndürdü");
+    }
+    scores.set(item.id, item.score / 100);
   }
   if (scores.size !== documents.length) throw new Error("Semantik sıralayıcı eksik belge puanladı");
   return {
@@ -216,11 +225,13 @@ export async function semanticRerank(
   documents: SemanticDocument[],
   signal?: AbortSignal
 ): Promise<SemanticRanking> {
+  signal?.throwIfAborted();
   if (documents.length === 0) return { provider: "deepseek-rerank", results: [] };
   const key = rankingKey(query, documents);
   const cached = rankingCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
-  const active = rankingInFlight.get(key);
+  // Bir isteğin iptali, aynı sorguyu yapan başka bir isteği etkilememeli.
+  const active = signal ? undefined : rankingInFlight.get(key);
   if (active) return active;
 
   const rank = async () => {
@@ -228,6 +239,7 @@ export async function semanticRerank(
       try {
         return await rankWithOpenAI(query, documents, signal);
       } catch (embeddingError) {
+        signal?.throwIfAborted();
         if (!process.env.DEEPSEEK_API_KEY) throw embeddingError;
         return rankWithDeepSeek(query, documents, signal);
       }
@@ -235,11 +247,14 @@ export async function semanticRerank(
     return rankWithDeepSeek(query, documents, signal);
   };
   const pending = rank().then((value) => {
+    signal?.throwIfAborted();
     rememberRanking(key, value);
     return value;
-  }).finally(() => {
+  });
+  if (signal) return pending;
+  const shared = pending.finally(() => {
     rankingInFlight.delete(key);
   });
-  rankingInFlight.set(key, pending);
-  return pending;
+  rankingInFlight.set(key, shared);
+  return shared;
 }

@@ -1,31 +1,11 @@
+import "@fontsource-variable/inter/wght.css";
+import "@fontsource-variable/newsreader/standard.css";
+import "@fontsource-variable/newsreader/standard-italic.css";
+import "@fontsource-variable/jetbrains-mono/wght.css";
 import "./globals.css";
 import Script from "next/script";
-import { Inter, JetBrains_Mono, Newsreader } from "next/font/google";
 import type { Metadata, Viewport } from "next";
 import { Providers } from "./_components/Providers";
-
-// Arayüz metinleri (etiket, düğme, künye) sans; okunacak hukukî metin serif.
-// next/font derleme sırasında dosyaları kendi sunucumuzdan servis eder;
-// bu sayede CSP'deki `default-src 'self'` kuralı gevşetilmeden font yüklenir.
-const sans = Inter({
-  subsets: ["latin", "latin-ext"],
-  display: "swap",
-  variable: "--font-sans",
-});
-
-const serif = Newsreader({
-  subsets: ["latin", "latin-ext"],
-  display: "swap",
-  variable: "--font-serif",
-  axes: ["opsz"],
-});
-
-const mono = JetBrains_Mono({
-  subsets: ["latin", "latin-ext"],
-  display: "swap",
-  weight: ["400", "500"],
-  variable: "--font-mono",
-});
 
 export const metadata: Metadata = {
   title: "İçtihat Asistanı",
@@ -52,7 +32,7 @@ const THEME_INIT = `(function(){try{var t=localStorage.getItem("ictihat-theme");
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="tr" className={`${sans.variable} ${serif.variable} ${mono.variable}`} suppressHydrationWarning>
+    <html lang="tr" suppressHydrationWarning>
       <body>
         <Script id="theme-init" strategy="beforeInteractive">{THEME_INIT}</Script>
         <a href="#main-content" className="skip-link">İçeriğe atla</a>

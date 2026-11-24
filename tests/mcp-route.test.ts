@@ -64,7 +64,9 @@ describe("MCP HTTP uç noktası", () => {
     expect((await initialized.json()).result.serverInfo.name).toBe("ictihat-asistani");
     const listed = await POST(request({ jsonrpc: "2.0", id: 2, method: "tools/list" }));
     expect(listed.status).toBe(200);
-    expect((await listed.json()).result.tools).toHaveLength(7);
+    const { tools } = (await listed.json()).result;
+    expect(tools).toHaveLength(8);
+    expect(tools).toContainEqual(expect.objectContaining({ name: "ictihat_kunye_ile_getir" }));
     expect(listed.headers.get("cache-control")).toBe("no-store");
     expect(listed.headers.get("mcp-session-id")).toBeNull();
     expect(close).toHaveBeenCalledTimes(2);

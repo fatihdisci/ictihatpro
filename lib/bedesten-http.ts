@@ -3,7 +3,6 @@ import { kvEnabled, kvIncrementWindow } from "./kv";
 const DEFAULT_CAPACITY = 1;
 const DEFAULT_REFILL_MS = 3500;
 const DEFAULT_MAX_WAIT_MS = 8000;
-const MAX_PENALTY_MS = 60_000;
 
 function configuredNumber(name: string, fallback: number): number {
   if (!process.env[name]?.trim()) return fallback;
@@ -101,9 +100,9 @@ async function acquireSharedSlot(deadline: number): Promise<void> {
     // KV'ye ulaşılamıyorsa istek engellenmez: yerel kova hâlâ devrededir.
     if (count === null || count <= SHARED_LIMIT) return;
 
-    const waitMs = (window + 1) * SHARED_WINDOW_MS - now;
-    if (waitMs > deadline - Date.now()) throw new BedestenRateLimitError(waitMs / 1000);
-    await wait(waitMs);
+    const resetAt = (window + 1) * SHARED_WINDOW_MS;
+    if (resetAt > deadline) throw new BedestenRateLimitError((resetAt - Date.now()) / 1000);
+    await wait(Math.max(0, resetAt - Date.now()));
   }
 }
 
@@ -123,10 +122,10 @@ async function acquireToken(): Promise<void> {
 function retryDelay(response: Response): number {
   const header = response.headers.get("retry-after");
   if (header) {
-    const seconds = Number(header);
-    if (Number.isFinite(seconds)) return Math.min(MAX_PENALTY_MS, Math.max(1000, seconds * 1000));
+    const milliseconds = Number(header) * 1000;
+    if (Number.isSafeInteger(milliseconds) && milliseconds >= 0) return Math.max(1000, milliseconds);
     const date = Date.parse(header);
-    if (Number.isFinite(date)) return Math.min(MAX_PENALTY_MS, Math.max(1000, date - Date.now()));
+    if (Number.isFinite(date)) return Math.max(1000, date - Date.now());
   }
   return 30_000;
 }
@@ -156,9 +155,13 @@ async function execute<T>(options: {
   if (response.status === 429) {
     const delay = retryDelay(response);
     penalize(delay);
+    void response.body?.cancel().catch(() => undefined);
     throw new BedestenRateLimitError((delay + 500) / 1000);
   }
-  if (!response.ok) throw new Error(`${options.errorPrefix} HTTP ${response.status}`);
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(`${options.errorPrefix} HTTP ${response.status}`);
+  }
 
   const body = (await response.json()) as {
     data?: T;

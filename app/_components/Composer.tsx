@@ -17,6 +17,7 @@ type ComposerProps = {
   busy: boolean;
   canSend: boolean;
   submit: () => void;
+  stop: () => void;
   status: string;
   detail: string;
   progressCount: number;
@@ -40,6 +41,7 @@ export function Composer({
   busy,
   canSend,
   submit,
+  stop,
   status,
   detail,
   progressCount,
@@ -65,6 +67,7 @@ export function Composer({
                 </motion.span>
               </AnimatePresence>
             </div>
+            <button type="button" className="act" onClick={stop}>Aramayı durdur</button>
           </motion.section>
         )}
       </AnimatePresence>

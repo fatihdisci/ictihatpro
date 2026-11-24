@@ -1,0 +1,36 @@
+# İçtihat Asistanı
+
+Türk hukuk araştırması için web arayüzü ve sekiz salt okunur MCP aracı. Karar ve mevzuat metinleri Adalet Bakanlığının Bedesten servisinden alınır.
+
+| Amaç | Kullanım | Sonuç |
+| --- | --- | --- |
+| Künyesi bilinen kararı bulmak | Web'de **Künyeden karar bul** veya MCP'de `ictihat_kunye_ile_getir` | Esas ve karar numaralarıyla arama, verilen daire ve tarihle eşleştirme, belge başlığında numara doğrulaması ve tam metin |
+| Bir uyuşmazlığa ilişkin kararları araştırmak | Web'de **Hukuk araştırması** veya MCP'de `ictihat_semantik_ara` | Seçilen koleksiyonlarda konu sorgusu, karar metninin doğrulanması, kavram filtresi ve anlamsal sıralama |
+| Bir kanunun belirli maddesini okumak | MCP'de `mevzuat_ara` → `mevzuat_madde_listesi` → `mevzuat_madde_getir` | Resmî madde ağacından seçilmiş maddenin metni ve varsa gerekçesi |
+
+Örnek künye olarak `Yargıtay 12. HD, E. 2022/9482, K. 2023/3369, T. 15.05.2023` kullanılabilir. Künye araması ve belge okuma model anahtarı gerektirmez. Metin çıkarma, yayımlanan HTML ve düz metin belgelerinin yanı sıra metin katmanı olan PDF'leri destekler.
+
+## Çalıştırma
+
+CI, Node.js 22 kullanır. Yerel geliştirme için kilit dosyasındaki bağımlılıkları `npm ci` ile kurup `.env.example` dosyasını `.env.local` olarak kopyalayın. Web parolasını ve en az 32 karakterlik rastgele bir `SESSION_SECRET` ayarlayın. İmzalı MCP kaynak belirteçleri de aynı sunucu sırrından türetilir. Model destekli araştırma için kullandığınız sağlayıcının API anahtarını ekleyip `npm run dev` komutunu çalıştırın.
+
+Web arayüzü `/`, Streamable HTTP MCP sunucusu `/api/mcp` yolundadır. Web oturumu ile herkese açık MCP aracının erişim modelleri ayrıdır. [MCP araçları ve kurulum](MCP.md) · [Mac üzerinde çalıştırma](SELF-HOST.md)
+
+## Doğrulama
+
+`npm test` çevrimdışı testleri çalıştırır. `npm run typecheck`, `npm run build` ve `npm audit` ana dal kontrolünün diğer adımlarıdır. Resmî kaynak uyumluluğunu doğrulamak için aşağıdaki testleri sırayla çalıştırın. Bunlar model anahtarı kullanmaz.
+
+```sh
+BEDESTEN_RATE_REFILL_S=6 BEDESTEN_RATE_MAX_WAIT_S=45 LIVE_BEDESTEN=1 npm test -- tests/bedesten.live.test.ts tests/mevzuat-madde.live.test.ts tests/mcp-madde.live.test.ts --fileParallelism=false
+```
+
+Dört mahkeme koleksiyonundaki sabit künyeler için testler hem belge kimliğini hem de tam metnin doğrudan indirilen kayıtla eşitliğini denetler. Model kullanan uçtan uca kontrollerin ayrı anahtar ve etkinleştirme bayrakları vardır.
+
+## Sonraki geliştirmeler
+
+| Öncelik | Mevcut sınır | Önerilen çalışma ve başarı ölçüsü |
+| --- | --- | --- |
+| 1. Arama isabeti | Künye testleri kimlik doğruluğunu ölçüyor. Konu aramasında ilk sonuçların hukukçu açısından isabeti için ölçülmüş bir başlangıç değeri yok. | Hukukçuların etiketlediği, farklı mahkeme ve konuları içeren sabit bir soru kümesi oluşturun. Her sıralama değişikliğinde ilk beşte ilgili karar sayısını, bilinen ilgili kararların bulunma oranını ve beklenen boş sonuçları karşılaştırın. |
+| 2. Gecikme ve maliyet | Varsayılan aday sayısı 20. Soğuk önbellekte belge indirmeleri aynı Bedesten kotasını paylaşırken planlama ve model çağrıları da süre tüketiyor. | Sorgu ve belge metni kaydetmeden aşama sürelerini, önbellek isabetini, 429 sayısını ve zaman aşımını ölçün. Aday bütçesini düşürmenin p95 yanıt süresine ve ilk beş isabetine etkisini birlikte değerlendirin. |
+| 3. MCP işletimi | Mevcut MCP herkese açık ve IP kotası aynı istemcinin ucuz belge okumasıyla model kullanan aramasını aynı sayaçta tutuyor. Yerel Bedesten bekleme durumu da süreçler arasında paylaşılmıyor. | Çok kullanıcılı dağıtımda istemci kimliği ve araç başına bütçe belirleyin. İki sunucu örneğiyle eşzamanlı yük altında belge okumalarının erişilebilirliğini, ortak kota davranışını ve model çağrısı sayısını ölçün. |
+| 4. Mevzuatın zamana göre doğruluğu | Mevzuat önbelleği 24 saatlik ve madde erişimi servisin sunduğu sürüme dayanıyor. Geçmiş bir tarihteki yürürlük ayrı bir veri gereksinimi. | Tarihe göre mevzuat araştırması için değişiklik ve yürürlük kaynaklarını belirleyin. Sürümü ve yürürlük aralığı bilinen maddelerle doğrulamadan tarihsel sonuç sunmayın. |

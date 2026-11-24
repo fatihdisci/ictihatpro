@@ -28,6 +28,10 @@ export function verifyPassword(candidate: string): boolean {
   return equalText(candidate, expected);
 }
 
+export function isLoginConfigured(): boolean {
+  return Boolean(process.env.APP_PASSWORD && (process.env.SESSION_SECRET?.length ?? 0) >= 32);
+}
+
 export function createSessionToken(): string {
   const payload = `${Date.now() + SESSION_SECONDS * 1000}.${randomBytes(24).toString("base64url")}`;
   return `${payload}.${sign(payload)}`;
@@ -72,6 +76,7 @@ export async function clearSessionCookie(request: Request): Promise<void> {
 
 export async function isAuthorized(): Promise<boolean> {
   if (!process.env.APP_PASSWORD && process.env.NODE_ENV !== "production") return true;
+  if (!isLoginConfigured()) return false;
   const token = (await cookies()).get(COOKIE_NAME)?.value ?? "";
   return token.length > 0 && verifySessionToken(token);
 }
@@ -84,7 +89,11 @@ export async function assertTrustedOrigin(request: Request): Promise<boolean> {
   const requestHeaders = await headers();
   const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
   if (!host) return false;
-  return new URL(origin).host === host;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
 }
 
 export function clientAddress(request: Request): string {

@@ -1,14 +1,14 @@
 import { z } from "zod";
 import {
-  getDecisionDocument,
   searchDecisions,
-  verifyDecisionDocument,
   type DecisionCourt,
   type DecisionCollection,
   type DecisionSummary,
 } from "./bedesten";
 import { isBedestenRateLimitError, type BedestenRateLimitError } from "./bedesten-http";
-import { readDecisionCache, readLegislationCache, writeDecisionCache, writeLegislationCache } from "./cache";
+import { readVerifiedDecisionDocument } from "./decision-lookup";
+import { selectEvidence } from "./evidence";
+import { readLegislationCache, writeLegislationCache } from "./cache";
 import { complete, type DeepSeekTool } from "./deepseek";
 import {
   getLegislationDocument,
@@ -348,7 +348,7 @@ const SYNTHESIS_TOOL: DeepSeekTool = {
       properties: {
         title: { type: "string", maxLength: 140 },
         summary: { type: "string", maxLength: 4000 },
-        summarySourceIds: { type: "array", items: { type: "string" }, maxItems: 6 },
+        summarySourceIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 6 },
         sections: {
           type: "array",
           maxItems: 3,
@@ -358,7 +358,7 @@ const SYNTHESIS_TOOL: DeepSeekTool = {
             properties: {
               heading: { type: "string", maxLength: 160 },
               text: { type: "string", maxLength: 7000 },
-              sourceIds: { type: "array", items: { type: "string" }, maxItems: 6 },
+              sourceIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 6 },
             },
             required: ["heading", "text", "sourceIds"],
           },
@@ -373,36 +373,18 @@ const SYNTHESIS_TOOL: DeepSeekTool = {
 const synthesisSchema = z.object({
   title: z.string().min(1).max(140),
   summary: z.string().min(1).max(4000),
-  summarySourceIds: z.array(z.string()).max(6),
+  summarySourceIds: z.array(z.string()).min(1).max(6),
   sections: z
     .array(
       z.object({
         heading: z.string().min(1).max(160),
         text: z.string().min(1).max(7000),
-        sourceIds: z.array(z.string()).max(6),
+        sourceIds: z.array(z.string()).min(1).max(6),
       })
     )
     .max(8),
   limitations: z.array(z.string().min(1).max(600)).max(8),
 });
-
-function completeMissingSourceIds(
-  answer: z.infer<typeof synthesisSchema>,
-  sources: Evidence[]
-): z.infer<typeof synthesisSchema> {
-  const verifiedIds = sources.map((source) => source.id);
-  const sourceIds = (ids: string[]) => (ids.length > 0 ? ids : verifiedIds);
-  const hadMissingIds = answer.summarySourceIds.length === 0 || answer.sections.some((section) => section.sourceIds.length === 0);
-
-  return {
-    ...answer,
-    summarySourceIds: sourceIds(answer.summarySourceIds),
-    sections: answer.sections.map((section) => ({ ...section, sourceIds: sourceIds(section.sourceIds) })),
-    limitations: hadMissingIds
-      ? [...answer.limitations, "Bazı atıf kimlikleri model tarafından boş bırakıldı; sunucu bunları yalnızca doğrulanmış kaynaklarla tamamladı."].slice(0, 8)
-      : answer.limitations,
-  };
-}
 
 export function decisionMatchesQuestion(question: string, body: string): { matches: string[]; required: number } {
   return relevanceMatches(question, body);
@@ -410,35 +392,6 @@ export function decisionMatchesQuestion(question: string, body: string): { match
 
 export function bedestenBooleanQuery(value: string): string {
   return decisionBooleanQuery(value);
-}
-
-function evidenceText(body: string, question: string, maxChars = 240_000): {
-  text: string;
-  complete: boolean;
-} {
-  if (body.length <= maxChars) return { text: body, complete: true };
-  const chunks: string[] = [body.slice(0, 45_000), body.slice(-65_000)];
-  const terms = distinctiveTerms(question);
-  const lower = body.toLocaleLowerCase("tr-TR");
-  const seen = new Set<number>();
-  for (const term of terms) {
-    let from = 0;
-    for (let hit = 0; hit < 5; hit += 1) {
-      const index = lower.indexOf(term, from);
-      if (index < 0) break;
-      const start = Math.max(0, index - 4500);
-      const bucket = Math.floor(start / 5000);
-      if (!seen.has(bucket)) {
-        seen.add(bucket);
-        chunks.push(body.slice(start, start + 10_000));
-      }
-      from = index + term.length;
-    }
-  }
-  return {
-    text: chunks.join("\n\n--- [aynı kararın başka bölümü] ---\n\n").slice(0, maxChars),
-    complete: false,
-  };
 }
 
 function sourceLabel(source: DecisionSummary | VerifiedSource): string {
@@ -525,8 +478,8 @@ async function createResearchPlan(
     if (!raw) return fallbackPlan(question, searchesDecisions, searchesLegislation);
     const parsed = planSchema.parse(JSON.parse(raw));
     return {
-      decisionQuery: searchesDecisions && parsed.decisionQuery.trim() ? decisionBooleanQuery(parsed.decisionQuery) : undefined,
-      legislation: searchesLegislation
+      decisionQuery: searchesDecisions ? decisionBooleanQuery(parsed.decisionQuery.trim() || question) : undefined,
+      legislation: searchesLegislation && parsed.legislation.length
         ? parsed.legislation.map((item) => ({
             phrase: item.phrase.trim(),
             name: item.name.trim() || undefined,
@@ -534,9 +487,10 @@ async function createResearchPlan(
             types: item.types,
             articleQuery: item.articleQuery.trim(),
           }))
-        : [],
+        : fallbackPlan(question, false, searchesLegislation).legislation,
     };
   } catch {
+    signal?.throwIfAborted();
     return fallbackPlan(question, searchesDecisions, searchesLegislation);
   }
 }
@@ -587,9 +541,9 @@ type LoadedDecision = {
   evidenceText: string;
   evidenceComplete: boolean;
   excerpt: string;
-  lexicalMatches: string[];
-  lexicalRequired: number;
 };
+
+class UnusableCandidate extends Error {}
 
 async function loadDecisionCandidate(
   summary: DecisionSummary,
@@ -598,23 +552,18 @@ async function loadDecisionCandidate(
   onProgress: (event: ProgressEvent) => void
 ): Promise<LoadedDecision> {
   onProgress({ type: "status", message: "Karar metni doğrulanıyor", detail: sourceLabel(summary) });
-  let document = await readDecisionCache(summary.documentId);
-  if (!document) {
-    document = await getDecisionDocument(summary.documentId);
-    await writeDecisionCache(summary.documentId, document);
-  }
-  const verification = verifyDecisionDocument(summary, document.text);
-  if (!verification.verified) throw new Error(`Karar reddedildi: ${verification.reason}`);
+  const checked = await readVerifiedDecisionDocument(summary);
+  if (checked.status === "unverified") throw new UnusableCandidate(checked.message);
+  const { document } = checked;
   const relevance = decisionMatchesQuestion(question, document.text);
-  const selected = evidenceText(document.text, question, maxEvidenceChars);
+  if (relevance.matches.length < relevance.required) throw new UnusableCandidate("Karar arama kavramlarıyla eşleşmedi.");
+  const selected = selectEvidence(document.text, question, maxEvidenceChars);
   return {
     summary,
     body: document.text,
     evidenceText: selected.text,
     evidenceComplete: selected.complete,
     excerpt: focusedExcerpt(document.text, question),
-    lexicalMatches: relevance.matches,
-    lexicalRequired: relevance.required,
   };
 }
 
@@ -656,13 +605,13 @@ async function verifyLegislationCandidate(
   if (document.text.trim().length < 120) throw new Error("Mevzuat metni olağandışı kısa");
   const articles = selectLegislationArticles(document.text, articleQuery);
   const excerpt = articles.text;
-  if (!excerpt) throw new Error("Mevzuatta sorguyla doğrudan eşleşen bir madde bulunamadı");
-  const selected = evidenceText(excerpt, articleQuery, Math.min(maxEvidenceChars, 10_000));
+  if (!excerpt) throw new UnusableCandidate("Mevzuatta sorguyla doğrudan eşleşen bir madde bulunamadı");
+  const selected = selectEvidence(excerpt, articleQuery, Math.min(maxEvidenceChars, 10_000));
   const item: Evidence = {
     ...summary,
     kind: "legislation",
     id: `M${evidence.size + 1}`,
-    sourceUrl: summary.url ?? "https://mevzuat.adalet.gov.tr/",
+    sourceUrl: summary.url ?? `https://mevzuat.adalet.gov.tr/mevzuat/${summary.legislationId}`,
     evidenceComplete: articles.complete && selected.complete,
     excerpt,
     body: selected.text,
@@ -681,17 +630,21 @@ function validateReferences(
   answer: z.infer<typeof synthesisSchema>,
   sources: Evidence[]
 ): z.infer<typeof synthesisSchema> {
-  const allowed = new Set(sources.map((source) => source.id));
-  const allIds = [answer.summarySourceIds, ...answer.sections.map((section) => section.sourceIds)].flat();
-  if (allIds.some((id) => !allowed.has(id))) throw new Error("Model doğrulanmamış bir kaynak kimliği kullandı");
-  const decisionSources = sources.filter((source): source is Evidence & DecisionSource => source.kind === "decision");
-  const knownNumbers = new Set(
-    decisionSources.flatMap((source) => [source.esasNo, source.kararNo]).filter((value): value is string => Boolean(value))
-  );
-  const narrative = [answer.summary, ...answer.sections.map((section) => section.text)].join("\n");
-  const claimedNumbers = [...narrative.matchAll(/\b(\d{4}\/\d+)\s*[EK]\.?/g)].map((match) => match[1]);
-  if (claimedNumbers.some((value) => !knownNumbers.has(value))) {
-    throw new Error("Model kaynaklarda bulunmayan bir esas/karar numarası yazdı");
+  const check = (text: string, ids: string[]) => {
+    const cited = sources.filter((source) => ids.includes(source.id));
+    if (new Set(ids).size !== cited.length) throw new Error("Doğrulanmamış kaynak kimliği");
+    validateDecisionClaims(text, cited.filter((source): source is Evidence & DecisionSource => source.kind === "decision"));
+  };
+  check(`${answer.title}\n${answer.summary}`, answer.summarySourceIds);
+  for (const section of answer.sections) check(`${section.heading}\n${section.text}`, section.sourceIds);
+  return answer;
+}
+
+function validateDecisionClaims(narrative: string, decisionSources: DecisionSource[]): void {
+  // Sentez talimatı künyedeki numaraların tekrarlanmasını yasaklar. Künye,
+  // atıf bağlantısının açtığı kaynak kartında sunucu verisinden gösterilir.
+  if (/\b(?:[EK]\s*[.:]\s*\d{4}\s*\/|\d{4}\s*\/\s*\d+(?:-\d+)*\s*[EK]\b)/iu.test(narrative)) {
+    throw new Error("Karar numaraları kaynak kartından gösterilmeli.");
   }
   // Bedesten mahkeme adı "Yargıtay Kararı" biçimindedir; model ise doğal
   // olarak "Yargıtay 9. Hukuk Dairesi" yazar. Karşılaştırma "karar*" dolgu
@@ -718,7 +671,6 @@ function validateReferences(
   if (decisionDateClaims.some((date) => !knownDates.has(date))) {
     throw new Error("Model kaynaklarda bulunmayan bir karar tarihi yazdı");
   }
-  return answer;
 }
 
 function synthesisFallback(sources: Evidence[]): VerifiedAnswer {
@@ -734,6 +686,11 @@ function synthesisFallback(sources: Evidence[]): VerifiedAnswer {
     ],
     sources: sources.map(({ body: _body, ...source }) => source),
   };
+}
+
+function boundedSetting(raw: string | undefined, fallback: number, min: number, max: number): number {
+  const parsed = raw?.trim() ? Number(raw) : NaN;
+  return Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.trunc(parsed))) : fallback;
 }
 
 export async function researchAndAnswer(
@@ -764,20 +721,27 @@ export async function researchAndAnswer(
   const evidence = new Map<string, Evidence>();
   let rateLimitError: BedestenRateLimitError | null = null;
   let searchError: unknown;
-  const reportFailure = (message: string) => onProgress({ type: "warning", message });
+  const warnings = new Set<string>();
+  const reportFailure = (message: string) => {
+    if (warnings.has(message)) return;
+    warnings.add(message);
+    onProgress({ type: "warning", message });
+  };
+  function reportUnreadable(error: unknown) {
+    signal?.throwIfAborted();
+    if (error instanceof UnusableCandidate) return;
+    searchError = error;
+    reportFailure("Bazı resmî belgeler okunamadı. Arama sonuçları eksik olabilir.");
+  }
   // Mevzuatla birlikte yalnızca iki karar göstermek seçilen mahkeme
   // kapsamını gereksiz yere daraltıyordu. Aday indirme sayısı değişmeden,
   // doğrulanan sonuçların altıya kadar gösterilmesine izin veriyoruz.
-  const maxSources = Math.min(8, Math.max(1, Number(process.env.MAX_SOURCES ?? "6")));
-  const maxEvidenceChars = Math.min(240_000, Math.max(60_000, Number(process.env.MAX_EVIDENCE_CHARS ?? "120000")));
+  const maxSources = boundedSetting(process.env.MAX_SOURCES, 6, 1, 8);
+  const maxEvidenceChars = boundedSetting(process.env.MAX_EVIDENCE_CHARS, 120_000, 60_000, 240_000);
   // Karar havuzu önce geniş tutulur, ardından tam metin doğrulaması ve
   // anlamsal elemeden geçer. Bu sayı sonuçta gösterilecek karar sayısı değil,
   // indirilecek aday sayısıdır.
-  const configuredSemanticCandidates = Number(process.env.SEMANTIC_CANDIDATES ?? "20");
-  const semanticCandidateLimit = Math.min(
-    40,
-    Math.max(1, Number.isFinite(configuredSemanticCandidates) ? configuredSemanticCandidates : 20)
-  );
+  const semanticCandidateLimit = boundedSetting(process.env.SEMANTIC_CANDIDATES, 20, 1, 40);
   onProgress({ type: "status", message: "Arama planı hazırlanıyor" });
   const plan = await createResearchPlan(question, selected, searchesDecisions, searchesLegislation, signal, model);
   signal?.throwIfAborted();
@@ -864,6 +828,7 @@ export async function researchAndAnswer(
         if (extra.decisions.length === 0) break;
       } catch (error) {
         signal?.throwIfAborted();
+        searchError = error;
         reportFailure("Ek karar sayfaları alınamadı; aday taraması kısmi kaldı.");
         if (isBedestenRateLimitError(error)) rateLimitError = error;
         break;
@@ -893,7 +858,7 @@ export async function researchAndAnswer(
         reportFailure(error.message);
         break;
       }
-      // Başlığı doğru görünse bile aranan kavram aynı maddede değilse kaynak gösterilmez.
+      reportUnreadable(error);
     }
   }
 
@@ -917,13 +882,12 @@ export async function researchAndAnswer(
         reportFailure(error.message);
         break;
       }
-      // Kimliği doğrulanmayan veya güçlü kavramları taşımayan aday atlanır.
+      reportUnreadable(error);
     }
   }
 
   if (loadedDecisions.length > 0 && decisionTarget > 0) {
     let selected: LoadedDecision[] = [];
-    let rankingFailed = false;
     signal?.throwIfAborted();
     try {
       onProgress({
@@ -939,7 +903,8 @@ export async function researchAndAnswer(
           // Kararların konu özeti başta, gerekçesi ortada ve hükmü sonda
           // bulunabildiği için yalnızca ilk karakterleri göndermek sıralamayı
           // yanıltır. Üç bölümü birlikte kullanarak bağlamı dengeleriz.
-          text: [item.body.slice(0, 4500), item.excerpt, item.body.slice(-4500)].join("\n\n---\n\n"),
+          text: item.body.length <= 12_600 ? item.body :
+            [item.body.slice(0, 4500), item.excerpt, item.body.slice(-4500)].join("\n\n---\n\n"),
         })),
         signal
       );
@@ -958,25 +923,13 @@ export async function researchAndAnswer(
         .filter((result) => result.score >= minimumScore)
         .map((result) => byId.get(result.id))
         .filter((item): item is LoadedDecision => Boolean(item))
-        // Anlamsal puan tek başına yeterli değildir. Karar, arama planındaki
-        // ayırt edici hukukî kavramları da taşımalı; örneğin yalnızca
-        // "bakıcı ihtiyacı" geçen bir tazminat kararı tahliye sonucu olamaz.
-        .filter((item) => item.lexicalMatches.length >= item.lexicalRequired)
         .slice(0, decisionTarget);
     } catch (error) {
       signal?.throwIfAborted();
-      rankingFailed = true;
-      onProgress({
-        type: "warning",
-        message: `Anlamsal sıralama kullanılamadı; kelime eşleşmesiyle devam ediliyor: ${error instanceof Error ? error.message : "bilinmeyen hata"}`,
-      });
+      selected = loadedDecisions.slice(0, decisionTarget);
+      reportFailure("Anlamsal sıralama kullanılamadı. Kararlar kelime eşleşmesine göre seçildi.");
     }
 
-    if (rankingFailed) {
-      selected = loadedDecisions
-        .filter((item) => item.lexicalMatches.length >= item.lexicalRequired)
-        .slice(0, decisionTarget);
-    }
     // Anlam yakınlığı sonuç kümesini seçer; kullanıcıya gösterilen kararlar
     // ise bu küme içinde en yeni tarihten eskiye doğru akar.
     const decisionTimestamp = (item: LoadedDecision) => {
@@ -998,7 +951,7 @@ export async function researchAndAnswer(
       summary: "Seçilen kaynaklarda soru ile doğrudan ilgili ve resmî metni açılabilen bir kaynak bulunamadı. Bu nedenle hukukî değerlendirme üretilmedi.",
       summarySourceIds: [],
       sections: [],
-      limitations: ["Arama ifadelerini veya mahkeme/daire kapsamını değiştirerek yeniden deneyebilirsiniz."],
+      limitations: [...warnings, "Arama ifadelerini veya mahkeme/daire kapsamını değiştirerek yeniden deneyebilirsiniz."],
       sources: [],
       searchedSources: selected,
     };
@@ -1011,7 +964,7 @@ export async function researchAndAnswer(
       summary: "",
       summarySourceIds: [],
       sections: [],
-      limitations: [],
+      limitations: [...warnings],
       sources: sources.map(({ body: _body, ...source }) => source),
       searchedSources: selected,
     };
@@ -1021,13 +974,14 @@ export async function researchAndAnswer(
   // Kaynak sayısı arttıkça sentez istemi model bağlamını aşabilir; toplam
   // bütçe kaynaklara bölüştürülür ve uzun kararlar soruya odaklı kırpılır.
   const synthesisBudget = 90_000;
-  const perSourceBudget = Math.max(20_000, Math.floor(synthesisBudget / sources.length));
+  const perSourceBudget = Math.floor(synthesisBudget / sources.length);
   const sourceBlock = sources
     .map((source) => {
       const trimmed =
         source.body.length > perSourceBudget
-          ? evidenceText(source.body, question, perSourceBudget)
+          ? selectEvidence(source.body, question, perSourceBudget)
           : { text: source.body, complete: true };
+      if (!trimmed.complete) source.evidenceComplete = false;
       return (
         `\n<source id="${source.id}" complete="${source.evidenceComplete && trimmed.complete}">\n` +
         `METADATA: ${sourceLabel(source)}; ${source.kind === "decision" ? `documentId=${source.documentId}` : `mevzuatId=${source.legislationId}`}\n` +
@@ -1056,14 +1010,11 @@ ${question}
 DOĞRULANMIŞ KAYNAKLAR:
 ${sourceBlock}`;
 
-  let lastError: Error | null = null;
-  let hadModelOutput = false;
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    signal?.throwIfAborted();
     try {
-      const repairInstruction =
-        attempt === 0
-          ? synthesisPrompt
-          : `Önceki özet çıktısı geçerli JSON değildi. Kaynak değerlendirmesi ekleme veya değiştirme. Aşağıdaki şemaya UYAN, kısa ve geçerli bir JSON nesnesi üret; satır sonlarını JSON string içinde \\n olarak kaçır.\n\nŞEMA:\n{"title":"...","summary":"...","summarySourceIds":["K1"],"sections":[{"heading":"...","text":"...","sourceIds":["K1"]}],"limitations":["..."]}\n\nYalnızca şu kaynak kimlikleri kullanılabilir: ${sources.map((source) => source.id).join(", ")}\n\nKULLANICI SORUSU:\n${question}\n\nDOĞRULANMIŞ KAYNAKLAR:\n${sourceBlock}`;
+      const repairInstruction = attempt === 0 ? synthesisPrompt :
+        synthesisPrompt + "\nÖnceki yanıt doğrulanamadı. Her iddiayı ilgili kaynak kimliğine bağlayarak aynı şemada geçerli JSON döndür.";
       const response = await complete({
         messages: [
           {
@@ -1092,19 +1043,18 @@ ${sourceBlock}`;
         response.tool_calls?.find((call) => call.function.name === "dogrulanmis_cevap_yaz")?.function.arguments ??
         response.content ??
         "";
-      hadModelOutput = Boolean(structured.trim());
       const parsed = synthesisSchema.parse(JSON.parse(structured));
-      const completed = completeMissingSourceIds(parsed, sources);
-      const validated = validateReferences(completed, sources);
+      const validated = validateReferences(parsed, sources);
       return {
         ...validated,
+        limitations: [...new Set([...warnings, ...validated.limitations])],
         sources: sources.map(({ body: _body, ...source }) => source),
         searchedSources: selected,
       };
-    } catch (error) {
-      lastError = error as Error;
+    } catch {
+      signal?.throwIfAborted();
     }
   }
-  if (hadModelOutput) return { ...synthesisFallback(sources), searchedSources: selected };
-  throw new Error(`Doğrulanmış cevap oluşturulamadı: ${lastError?.message ?? "bilinmeyen hata"}`);
+  const fallback = synthesisFallback(sources);
+  return { ...fallback, limitations: [...warnings, ...fallback.limitations], searchedSources: selected };
 }

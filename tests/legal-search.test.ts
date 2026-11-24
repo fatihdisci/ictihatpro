@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { relevantLegislationArticles, selectLegislationArticles } from "../lib/legal-search";
+import { focusedExcerpt, relevantLegislationArticles, selectLegislationArticles } from "../lib/legal-search";
 
 // Türk mevzuatında kenar başlığı ait olduğu maddeden ÖNCE gelir. TMK'nın
 // önalım bölümünün gerçek yapısı budur.
@@ -88,6 +88,25 @@ MADDE 202\nTazminat hakkında diğer konu.`;
     expect(selectLegislationArticles("MADDE 1\nTazminat koşulları.", "tazminat").complete).toBe(true);
   });
 
+  it("uzun maddenin ayrı yerlerdeki eşleşmelerini madde numarasıyla gösterir", () => {
+    const padding = "Uzun düzenleme. ".repeat(280);
+    const body = `MADDE 14\n${padding}Tahliye koşulları burada. ${padding}Zamanaşımı hükmü burada.`;
+    const excerpt = selectLegislationArticles(body, "tahliye AND zamanaşımı", 1, 1000);
+    expect(excerpt.text).toContain("MADDE 14");
+    expect(excerpt.text).toContain("Tahliye koşulları burada");
+    expect(excerpt.text).toContain("Zamanaşımı hükmü burada");
+    expect(excerpt.text).toContain("[…]");
+    expect(excerpt.text.length).toBeLessThanOrEqual(1000);
+    expect(excerpt.complete).toBe(false);
+  });
+
+  it("dar toplam metin sınırında sonraki maddenin eşleşmesini bütünüyle kesmez", () => {
+    const body = `MADDE 1\nTahliye. ${"Uzun metin. ".repeat(300)}\nMADDE 2\nTahliye süresi.`;
+    const excerpt = selectLegislationArticles(body, "tahliye", 2, 1000);
+    expect(excerpt.text).toContain("MADDE 2\nTahliye süresi.");
+    expect(excerpt.text.length).toBeLessThanOrEqual(1000);
+  });
+
   it("başlıksız düz metinde madde bölmeyi bozmaz", () => {
     const plain = `MADDE 10
 Birinci maddenin metni burada yer alır ve kira sözleşmesini düzenler.
@@ -99,5 +118,12 @@ MADDE 11
 
     expect(excerpt).toContain("MADDE 11");
     expect(excerpt).not.toContain("MADDE 10");
+  });
+});
+
+describe("karar pasajı", () => {
+  it("normalleştirilen boşluğun ardından özgün metindeki ilgili pasajı bulur", () => {
+    const body = "  \n" + "Başlık            \n\n".repeat(500) + "MUVAZAALI devir ispatlandı.";
+    expect(focusedExcerpt(body, "muvazaalı", 160)).toContain("MUVAZAALI devir ispatlandı.");
   });
 });

@@ -6,6 +6,7 @@ import { Markdown } from "./Markdown";
 import { CopyButton } from "./CopyButton";
 import { Chevron, Document, External } from "./Icons";
 import { spring } from "../_lib/motion";
+import { citationParts } from "../_lib/decision-citation";
 import type { Source } from "../_lib/types";
 
 /**
@@ -14,14 +15,7 @@ import type { Source } from "../_lib/types";
  */
 function citation(source: Source): string {
   if (source.kind === "decision") {
-    const heading = [source.court, source.chamber].filter(Boolean).join(" · ") || "Karar";
-    const numbers = [
-      source.esasNo && `${source.esasNo} E.`,
-      source.kararNo && `${source.kararNo} K.`,
-      source.date,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    const { heading, numbers } = citationParts(source);
     return [heading, numbers, source.sourceUrl].filter(Boolean).join("\n");
   }
   const heading = [source.name, source.number && `${source.number} sayılı`].filter(Boolean).join(" · ");
@@ -39,7 +33,7 @@ type DecisionText =
   | { status: "error"; message: string }
   | { status: "ready"; text: string; mimeType: string };
 
-export function SourceCard({ source }: { source: Source }) {
+export function SourceCard({ source, anchorId }: { source: Source; anchorId: string }) {
   const [documentOpen, setDocumentOpen] = useState(false);
   const [excerptOpen, setExcerptOpen] = useState(false);
   const [decision, setDecision] = useState<DecisionText | null>(null);
@@ -58,7 +52,12 @@ export function SourceCard({ source }: { source: Source }) {
     if (decision?.status === "ready" || decision?.status === "loading") return;
     setDecision({ status: "loading" });
     try {
-      const response = await fetch(`/api/decision?id=${encodeURIComponent(source.documentId)}`);
+      const query = new URLSearchParams({
+        id: source.documentId,
+        esasNo: source.esasNo ?? "",
+        kararNo: source.kararNo ?? "",
+      });
+      const response = await fetch(`/api/decision?${query}`);
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
       setDecision({ status: "ready", text: data.text, mimeType: data.mimeType });
@@ -74,7 +73,7 @@ export function SourceCard({ source }: { source: Source }) {
     <>
       <motion.article
         className={`source source-${source.kind}`}
-        id={`source-${source.id}`}
+        id={anchorId}
         layout="position"
         transition={spring.soft}
       >
@@ -154,7 +153,7 @@ export function SourceCard({ source }: { source: Source }) {
         <dialog
           ref={dialogRef}
           className="document-dialog"
-          aria-labelledby={`document-title-${source.id}`}
+          aria-labelledby={`document-title-${anchorId}`}
           onClose={() => setDocumentOpen(false)}
           onCancel={() => setDocumentOpen(false)}
           onClick={(event) => {
@@ -164,7 +163,7 @@ export function SourceCard({ source }: { source: Source }) {
           <div className="document-dialog-head">
             <div>
               <span className="source-kind">Karar metni</span>
-              <h3 id={`document-title-${source.id}`}>
+              <h3 id={`document-title-${anchorId}`}>
                 {[source.court, source.chamber].filter(Boolean).join(" · ") || "Karar"}
               </h3>
               <p className="meta">

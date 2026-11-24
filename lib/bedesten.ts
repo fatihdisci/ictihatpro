@@ -105,6 +105,31 @@ export async function searchDecisions(params: {
   if (params.startDate) data.kararTarihiStart = isoDate(params.startDate);
   if (params.endDate) data.kararTarihiEnd = isoDate(params.endDate, true);
 
+  return searchPage(data);
+}
+
+export async function searchByDecisionNumbers(params: {
+  esasNo: string;
+  kararNo: string;
+  court?: keyof typeof COURT_TYPES;
+  page: number;
+}) {
+  const data: Record<string, unknown> = {
+    pageSize: 50,
+    pageNumber: params.page,
+    itemTypeList: COURT_TYPES[params.court ?? "HEPSI"],
+  };
+  for (const field of ["esasNo", "kararNo"] as const) {
+    const [year, sequence] = params[field].split("/");
+    data[`${field}Yil`] = Number(year);
+    // Bazı kurul künyelerinde sıra daire kodu içerir (2023/9-1234).
+    // Sayısal filtreye çevrilemeyen sıra, dönen künyede bire bir denetlenir.
+    if (/^\d+$/.test(sequence)) data[`${field}Sira`] = Number(sequence);
+  }
+  return searchPage(data);
+}
+
+async function searchPage(data: Record<string, unknown>) {
   type Raw = {
     emsalKararList?: Array<Record<string, unknown>>;
     total?: number;
@@ -115,6 +140,10 @@ export async function searchDecisions(params: {
     paging: true,
   });
 
+  if (!Array.isArray(result.emsalKararList) || result.total == null ||
+      !Number.isSafeInteger(Number(result.total)) || Number(result.total) < 0) {
+    throw new Error("Bedesten karar aramasında eksik sonuç bilgisi döndürdü.");
+  }
   const decisions = (result.emsalKararList ?? [])
     .map((item): DecisionSummary => ({
       documentId: String(item.documentId ?? ""),
@@ -126,7 +155,7 @@ export async function searchDecisions(params: {
       finalization: text(item.kesinlesmeDurumu),
     }))
     .filter((item) => item.documentId.length > 0);
-  return { total: Number(result.total ?? 0), decisions };
+  return { total: Number(result.total), decisions };
 }
 
 export type DecisionDocument = {
@@ -143,23 +172,39 @@ export async function getDecisionDocument(documentId: string): Promise<DecisionD
   return decodeDocument(result.content, result.mimeType, "Karar");
 }
 
-function containsDecisionNo(body: string, value: string): boolean {
-  // Rakam dışındaki bütün karakterleri silmek, ayrı paragraflardaki sayıları
-  // birleştirip yanlış kararı doğrulayabiliyordu. Yıl/sıra ilişkisini koru.
-  const normalized = value.replace(/\s/g, "");
-  if (!/^\d{4}\/\d+(?:-\d+)*$/.test(normalized)) return false;
-  const pattern = normalized.split(/([/-])/).join("\\s*");
-  return new RegExp(`(?<![\\d/-])${pattern}(?![\\d/-])`).test(body);
+// İlk iki künye numarasını etiketleriyle birlikte oku. Kararın devamındaki
+// ilk derece, emsal veya bozma künyeleri belge kimliği olarak kullanılamaz.
+function headerNumbers(body: string): { esasNo: string; kararNo: string } | null {
+  const header = body.slice(0, 1800).toLocaleLowerCase("tr-TR")
+    .replace(/[\\*_]/g, "").replace(/\s*([/-])\s*/g, "$1")
+    .split(/\bgerekçe\b|\bmahkemesi\s*:|\bdava\s*:|\btaraflar aras[ıi]|\bistem(?:in)? (?:özeti|konusu)/u, 1)[0];
+  const match = [...header.matchAll(/(?<![\d/-])\d{4}\/\d+(?:-\d+)*(?![\d/-])/g)].slice(0, 2);
+  if (match.length !== 2) return null;
+  const [first, second] = match;
+  const before = header.slice(0, first.index);
+  const between = header.slice(first.index + first[0].length, second.index);
+  const after = header.slice(second.index + second[0].length);
+  const prefix = /(?:^|[^\p{L}])(dosya|esas|karar|e|k)(?:\s*(?:say[ıi](?:s[ıi])?|numaras[ıi]|no(?:\.?su)?))?[.\s:]*$/u;
+  const suffix = /^\s*(esas|karar|e|k)(?!\p{L})/u;
+  const roles = (a?: string, b?: string) => {
+    if ((a?.startsWith("e") || a === "dosya") && b?.startsWith("k")) return { esasNo: first[0], kararNo: second[0] };
+    if (a?.startsWith("k") && (b?.startsWith("e") || b === "dosya")) return { esasNo: second[0], kararNo: first[0] };
+    return null;
+  };
+  return roles(before.match(prefix)?.[1], between.match(prefix)?.[1]) ??
+    roles(between.match(suffix)?.[1], after.match(suffix)?.[1]);
 }
 
-export function verifyDecisionDocument(summary: DecisionSummary, body: string): {
+export function verifyDecisionDocument(summary: Pick<DecisionSummary, "esasNo" | "kararNo">, body: string): {
   verified: boolean;
   reason?: string;
 } {
-  const required = [summary.esasNo, summary.kararNo].filter(Boolean) as string[];
-  if (required.length < 2) return { verified: false, reason: "Esas/karar numarası eksik" };
-  const missing = required.find((value) => !containsDecisionNo(body, value));
-  if (missing) return { verified: false, reason: `${missing} karar metninde doğrulanamadı` };
+  if (!summary.esasNo || !summary.kararNo) return { verified: false, reason: "Esas/karar numarası eksik" };
+  const identity = headerNumbers(body);
+  if (!identity || identity.esasNo !== summary.esasNo.replace(/\s/g, "") ||
+      identity.kararNo !== summary.kararNo.replace(/\s/g, "")) {
+    return { verified: false, reason: "Belgenin başlığındaki esas ve karar numaraları künyeyle doğrulanamadı." };
+  }
   if (body.trim().length < 300) return { verified: false, reason: "Karar metni olağandışı kısa" };
   return { verified: true };
 }

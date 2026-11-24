@@ -54,9 +54,9 @@
   :root[data-theme="dark"] { color-scheme: dark; }
 
   :root {
-    --font-ui: var(--font-sans), ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --font-read: var(--font-serif), Georgia, "Times New Roman", serif;
-    --font-code: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+    --font-ui: "Inter Variable", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-read: "Newsreader Variable", Georgia, "Times New Roman", serif;
+    --font-code: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
 
     /* Akışkan tipografi: 360px → 1440px arasında sürekli ölçeklenir.
        Kırılma noktasında zıplamak yerine her genişlikte doğru boyutta olur. */
@@ -321,7 +321,7 @@
     font-size: var(--fs-xs);
     font-weight: 550;
   }
-  .field input {
+  .field :is(input, textarea) {
     width: 100%;
     /* 16px altına inmeyen yazı tipi iOS'te odaklanınca sayfayı zoomlamaz. */
     min-height: 2.9rem;
@@ -333,7 +333,8 @@
     outline: none;
     transition: border-color 0.16s ease, box-shadow 0.16s ease;
   }
-  .field input:focus { border-color: var(--brand-2); box-shadow: 0 0 0 3px var(--brand-wash); }
+  .field textarea { padding-block: var(--sp-2); resize: vertical; }
+  .field :is(input, textarea):focus { border-color: var(--brand-2); box-shadow: 0 0 0 3px var(--brand-wash); }
 
   .btn {
     display: inline-flex;
@@ -493,6 +494,23 @@
   .hero-composer .composer-stack { width: 100%; margin-inline: 0; }
   .hero-composer .composer { box-shadow: var(--lift-2); }
   .hero-composer .composer-hint { text-align: start; }
+
+  .work-modes { display: flex; flex-wrap: wrap; gap: var(--sp-2); padding-top: var(--sp-4); }
+  .lookup { max-width: var(--col-read); }
+  .lookup-form { display: grid; gap: var(--sp-4); }
+  .lookup-form button { justify-self: start; }
+  .lookup-form .composer-hint { text-align: start; }
+  .lookup-status { color: var(--ink-2); }
+  .lookup-status:empty { margin: 0; }
+  .lookup-document h2 { margin: 0; font-size: var(--fs-xl); }
+  .lookup-text {
+    margin-top: var(--sp-4);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--rule);
+    font: var(--fs-md)/1.65 var(--font-read);
+    overflow-wrap: anywhere;
+  }
+  .lookup-plain { white-space: pre-wrap; }
 
   .presets { margin-top: var(--sp-8); }
   .presets-head {
@@ -947,9 +965,10 @@
   }
   .excerpt-body {
     position: relative;
+  }
+  .excerpt-collapsible:not(.excerpt-open) .excerpt-body {
     max-height: 12rem;
     overflow: hidden;
-    transition: max-height 0.35s ease;
   }
   .excerpt-collapsible:not(.excerpt-open) .excerpt-body::after {
     position: absolute;
@@ -959,7 +978,6 @@
     background: linear-gradient(transparent, var(--surface-2));
     pointer-events: none;
   }
-  .excerpt-open .excerpt-body { max-height: 80rem; }
   .excerpt p { margin: 0 0 0.6em; }
   .excerpt-body > :last-child { margin-bottom: 0; }
   .excerpt :is(h1, h2, h3, h4) { margin: 0.8em 0 0.4em; font-size: 1.05em; }
