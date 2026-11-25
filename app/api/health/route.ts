@@ -1,6 +1,5 @@
 import { timingSafeEqual } from "crypto";
 import { searchDecisions } from "@/lib/bedesten";
-import { clientAddress } from "@/lib/auth";
 import { getArticleTree, searchLegislation } from "@/lib/mevzuat";
 import { rateLimit } from "@/lib/rate-limit";
 
@@ -8,13 +7,15 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
+const NO_STORE = { "Cache-Control": "no-store" };
+
 type Check = { name: string; ok: boolean; detail: string };
 
 async function run(name: string, probe: () => Promise<string>): Promise<Check> {
   try {
     return { name, ok: true, detail: await probe() };
   } catch (error) {
-    return { name, ok: false, detail: error instanceof Error ? error.message : "bilinmeyen hata" };
+    return { name, ok: false, detail: error instanceof Error ? error.message.slice(0, 240) : "bilinmeyen hata" };
   }
 }
 
@@ -49,26 +50,30 @@ async function probeArticleTree(legislationId: string): Promise<string> {
   return `${articles.length} madde`;
 }
 
-function authorized(request: Request): boolean {
-  const expected = process.env.CRON_SECRET;
-  if (!expected) return true;
-  const supplied = request.headers.get("authorization") ?? "";
+function authorizedForCanary(supplied: string, expected: string | undefined): boolean {
+  if (!expected?.trim()) return false;
   const left = Buffer.from(supplied);
   const right = Buffer.from(`Bearer ${expected}`);
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
 export async function GET(request: Request) {
-  if (!authorized(request)) {
-    return Response.json({ error: "Yetkisiz" }, { status: 401 });
+  const authorization = request.headers.get("authorization");
+  if (authorization === null) {
+    return Response.json({ ok: true }, { headers: NO_STORE });
   }
-  // Kanarya Bedesten kotasını tüketir; dışarıdan tetiklenerek kotanın
-  // harcanmasını engellemek için sıkı bir sınır uygulanır.
-  const limit = await rateLimit(`health:${clientAddress(request)}`, 4, 60 * 60 * 1000);
+  if (!authorizedForCanary(authorization, process.env.CRON_SECRET)) {
+    return Response.json({ error: "Yetkisiz" }, {
+      status: 401,
+      headers: { ...NO_STORE, "WWW-Authenticate": 'Bearer realm="ictihat-health"' },
+    });
+  }
+  // Yetkili kanarya tetiklemeleri aynı Bedesten kotasını paylaşır.
+  const limit = await rateLimit("health:canary", 4, 60 * 60 * 1000);
   if (!limit.allowed) {
     return Response.json(
       { error: "Sağlık kontrolü sınırı doldu" },
-      { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } }
+      { status: 429, headers: { ...NO_STORE, "Retry-After": String(limit.retryAfterSeconds) } }
     );
   }
 
@@ -83,10 +88,10 @@ export async function GET(request: Request) {
 
   const ok = checks.every((check) => check.ok);
   if (!ok) {
-    console.error("Bedesten sağlık kontrolü başarısız", JSON.stringify(checks));
+    console.error("Bedesten sağlık kontrolü başarısız", checks.filter((check) => !check.ok).map((check) => check.name));
   }
   return Response.json(
     { ok, checkedAt: new Date().toISOString(), checks },
-    { status: ok ? 200 : 503, headers: { "Cache-Control": "no-store" } }
+    { status: ok ? 200 : 503, headers: NO_STORE }
   );
 }

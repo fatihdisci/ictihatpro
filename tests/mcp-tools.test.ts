@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../lib/mcp";
-import { issueSourceToken } from "../lib/source-token";
+import { issueSourceToken, verifySourceToken } from "../lib/source-token";
 import { getLegislationDocument, getArticleTree, getArticleDocument, getGerekceDocument } from "../lib/mevzuat";
 import { readDecisionCache, readLegislationCache, writeLegislationCache } from "../lib/cache";
 import { getDecisionDocument } from "../lib/bedesten";
@@ -41,6 +42,11 @@ async function call(name: string, args: Record<string, unknown>): Promise<Result
   return await client.callTool({ name, arguments: args }) as Result;
 }
 
+function expectedDocumentIntegrity(text: string) {
+  const bytes = Buffer.from(text, "utf8");
+  return { documentSha256: createHash("sha256").update(bytes).digest("hex"), documentBytes: bytes.length };
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.stubEnv("SESSION_SECRET", "mcp-test-secret-longer-than-thirty-two-characters");
@@ -73,11 +79,12 @@ describe("MCP araçlarının protokol davranışı", () => {
   });
 
   it("künyeden doğrulanmış karar metnini parçaları eksilmeden sıra ile döndürür", async () => {
-    const paragraph = "Karar gerekçesi.\n";
+    const paragraph = "Karar gerekçesi 🏛️.\r\n";
     const text = "Esas: 2023/1234. Karar: 2024/5678.\n" + paragraph.repeat(Math.ceil(PAGE_CHARS * 2.5 / paragraph.length));
     const document = { text, mimeType: "text/html" };
     vi.mocked(lookupDecision).mockResolvedValue({ status: "found", decision, document });
     vi.mocked(readDecisionCache).mockResolvedValue(document);
+    const integrity = expectedDocumentIntegrity(text);
 
     const response = await call("ictihat_kunye_ile_getir", { kunye: "Yargıtay 2. HD, E. 2023/1234, K. 2024/5678" });
     expect(response.isError).toBeFalsy();
@@ -85,14 +92,23 @@ describe("MCP araçlarının protokol davranışı", () => {
       status: "found", verified: true, evidenceComplete: false, page: 1, nextPage: 2,
       metadata: { bedestenDocumentId: decision.documentId, esasNo: decision.esasNo, kararNo: decision.kararNo },
       sourceUrl: `https://mevzuat.adalet.gov.tr/ictihat/${decision.documentId}`,
+      ...integrity,
     });
     const { sourceToken } = response.structuredContent!;
+    expect(verifySourceToken(sourceToken as string, "decision")).toMatchObject({
+      pagination: { pageChars: PAGE_CHARS, digest: integrity.documentSha256 },
+    });
     let joined = response.structuredContent!.text as string;
     const totalPages = response.structuredContent!.totalPages as number;
     for (let page = 2; page <= totalPages; page += 1) {
       const next = await call("ictihat_getir", { sourceToken, sayfa: page });
       expect(next.isError).toBeFalsy();
-      expect(next.structuredContent).toMatchObject({ verified: true, page, nextPage: page < totalPages ? page + 1 : null });
+      expect(next.structuredContent).toMatchObject({
+        verified: true, page, totalPages, nextPage: page < totalPages ? page + 1 : null,
+        metadata: response.structuredContent?.metadata,
+        sourceUrl: response.structuredContent?.sourceUrl,
+        ...integrity,
+      });
       joined += next.structuredContent?.text;
     }
     expect(joined).toBe(text);
@@ -103,14 +119,16 @@ describe("MCP araçlarının protokol davranışı", () => {
     const changed = await call("ictihat_getir", { sourceToken, sayfa: 2 });
     expect(changed.isError).toBe(true);
     expect(changed.structuredContent?.message).toContain("Karar metni değişti");
+    expect(changed.structuredContent).not.toHaveProperty("documentSha256");
   });
 
   it("tek sayfalık tam karar metnini devam belirteci olmadan döndürür", async () => {
-    const document = { text: "Karar metni. ".repeat(25), mimeType: "text/html" };
+    const document = { text: "Gerekçeli karar 👩‍⚖️ metni.\n".repeat(25), mimeType: "text/html" };
     vi.mocked(lookupDecision).mockResolvedValue({ status: "found", decision, document });
     const response = await call("ictihat_kunye_ile_getir", { kunye: "E. 2023/1234, K. 2024/5678" });
     expect(response.structuredContent).toMatchObject({
       status: "found", verified: true, evidenceComplete: true, text: document.text, nextPage: null, sourceToken: null,
+      ...expectedDocumentIntegrity(document.text),
     });
   });
 
@@ -152,16 +170,20 @@ describe("MCP araçlarının protokol davranışı", () => {
   });
 
   it("mevzuat sayfalarını ilk yanıtta alınan metin sürümüne bağlar", async () => {
-    const text = "Madde içeriği. ".repeat(5000);
+    const text = "Madde içeriği. § 📑\n".repeat(5000);
     const document = { text, mimeType: "text/html" };
     vi.mocked(readLegislationCache).mockResolvedValue(document);
     let sourceToken = issueSourceToken("legislation", law);
     let continuationToken = "";
     let joined = "";
     let page: number | null = 1;
+    const integrity = expectedDocumentIntegrity(text);
     while (page !== null) {
       const response = await call("mevzuat_getir", { sourceToken, sayfa: page });
       expect(response.isError).toBeFalsy();
+      expect(response.structuredContent).toMatchObject({
+        ...integrity, page, metadata: { bedestenLegislationId: law.legislationId },
+      });
       joined += response.structuredContent?.text;
       page = response.structuredContent?.nextPage as number | null;
       if (page !== null) {
@@ -179,6 +201,25 @@ describe("MCP araçlarının protokol davranışı", () => {
     expect(changed.isError).toBe(true);
     expect(changed.structuredContent?.message).toContain("Mevzuat metni değişti");
     expect(changed.structuredContent).not.toHaveProperty("text");
+  });
+
+  it.each(["decision", "legislation"] as const)("%s kesiti tüm belgenin UTF-8 byte sayısını ve özetini taşır", async (kind) => {
+    const text = "Esas: 2023/1234. Karar: 2024/5678.\n" + "Dava gerekçesi 🏛️.\r\n".repeat(4000);
+    const document = { text, mimeType: "text/html" };
+    vi.mocked(readDecisionCache).mockResolvedValue(document);
+    vi.mocked(readLegislationCache).mockResolvedValue(document);
+    const name = kind === "decision" ? "ictihat_getir" : "mevzuat_getir";
+    const summary = kind === "decision" ? decision : law;
+    const response = await call(name, { sourceToken: issueSourceToken(kind, summary), odak: "dava" });
+    const integrity = expectedDocumentIntegrity(text);
+    expect(response.isError).toBeFalsy();
+    expect(response.structuredContent).toMatchObject({
+      ...integrity, mode: "excerpt", evidenceComplete: false, nextPage: 1,
+    });
+    expect(response.structuredContent?.text).not.toBe(text);
+    expect(verifySourceToken(response.structuredContent?.sourceToken as string, kind)).toMatchObject({
+      pagination: { pageChars: PAGE_CHARS, digest: integrity.documentSha256 },
+    });
   });
 
   it("normal aramayla bulunan kararın devam sayfalarını da aynı metne bağlar", async () => {
@@ -246,6 +287,29 @@ describe("MCP araçlarının protokol davranışı", () => {
     });
     const response = await call("ictihat_semantik_ara", { soru: "Kira tespit davası" });
     expect(response.structuredContent?.decisions).toMatchObject([{ excerpt: "Kararın seçilen bölümü", evidenceComplete: false }]);
+    expect(response.structuredContent).not.toHaveProperty("fast");
+    expect(vi.mocked(researchAndAnswer).mock.calls[0][4]).toBe("sources");
+  });
+
+  it("hızlı ön taramayı sunumda belirtir, seçilen filtreyi ve belge belirtecini korur", async () => {
+    const soru = "Kira tespit davası";
+    const kaynaklar = ["ISTINAF"];
+    vi.mocked(researchAndAnswer).mockResolvedValue({
+      title: "Karar", summary: "", summarySourceIds: [], sections: [], limitations: [], searchedSources: ["ISTINAF"],
+      sources: [{
+        ...decision, id: "K1", kind: "decision", sourceUrl: "https://mevzuat.adalet.gov.tr/ictihat/12345",
+        excerpt: "Seçilen pasaj", evidenceComplete: false,
+      }],
+    });
+    const response = await call("ictihat_semantik_ara", { soru, kaynaklar, hizli: true });
+    expect(vi.mocked(researchAndAnswer)).toHaveBeenCalledWith(soru, expect.any(Function), expect.any(AbortSignal), kaynaklar, "sources-fast");
+    expect(response.structuredContent).toMatchObject({
+      fast: true, partial: false, warnings: [], searchedSources: kaynaklar,
+      presentation: { rules: expect.arrayContaining([expect.stringContaining("ön tarama")]) },
+      decisions: [{ excerpt: "Seçilen pasaj", evidenceComplete: false, sourceToken: expect.any(String) }],
+    });
+    const returned = response.structuredContent?.decisions as Array<{ sourceToken: string }>;
+    expect(verifySourceToken(returned[0].sourceToken, "decision")).toEqual(decision);
   });
 
   it("boş semantik sonucu doğrulanmış başarı olarak işaretlemez, uyarıları korur", async () => {

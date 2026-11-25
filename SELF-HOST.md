@@ -4,12 +4,14 @@
 
 ```bash
 cd /projenin/tam/yolu/ictihat-asistani
-npm install
+npm ci
 cp .env.example .env.local
 openssl rand -hex 32
 ```
 
 Üretilen rastgele değeri `.env.local` içindeki `SESSION_SECRET` alanına yazın. OpenAI veya DeepSeek anahtarını, model seçimini ve uygulama parolasını doldurun. OpenAI için `OPENAI_API_KEY` ve isteğe bağlı `OPENAI_MODEL=gpt-5.6-terra` kullanabilirsiniz.
+
+MCP için ayrıca bağımsız bir `MCP_AUTH_TOKEN` veya bu anahtarın `MCP_AUTH_TOKEN_SHA256` özetini tanımlayın. Hermes aynı Mac'te çalışıyorsa MCP URL'si olarak `http://127.0.0.1:3000/api/mcp` kullanılabilir. [Tek kullanıcılı Hermes kurulumu](integrations/hermes/README.md)
 
 ```bash
 npm run build

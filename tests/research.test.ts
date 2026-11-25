@@ -111,6 +111,7 @@ const originalSemanticCandidates = process.env.SEMANTIC_CANDIDATES;
 const originalSemanticMinScore = process.env.SEMANTIC_MIN_SCORE;
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (originalSemanticCandidates == null) delete process.env.SEMANTIC_CANDIDATES;
   else process.env.SEMANTIC_CANDIDATES = originalSemanticCandidates;
   if (originalSemanticMinScore == null) delete process.env.SEMANTIC_MIN_SCORE;
@@ -453,6 +454,90 @@ describe("model katmanı seçimi", () => {
   });
 });
 
+describe("hızlı ön tarama ve kesit doğruluğu", () => {
+  const question = "Konut ihtiyacı nedeniyle tahliye davasının şartları nasıl değerlendirilir?";
+  const matchedParagraph = "Konut ihtiyacı nedeniyle tahliye için ihtiyacın gerçek, samimi ve zorunlu olması gerekir. 🏛️\n";
+  const decisionCandidates = Array.from({ length: 10 }, (_, index) => decisionSummary(String(9000 + index)));
+
+  it("başarısız okumayı da beş aday bütçesine sayar ve kararlarda yalnız ilk sayfayı açar", async () => {
+    vi.stubEnv("SEMANTIC_CANDIDATES", undefined);
+    vi.stubEnv("MAX_SOURCES", undefined);
+    vi.mocked(searchDecisions).mockResolvedValue({ total: 30, decisions: decisionCandidates });
+    vi.mocked(getDecisionDocument)
+      .mockRejectedValueOnce(new Error("HTTP 503"))
+      .mockResolvedValue({ text: matchedParagraph.repeat(90), mimeType: "text/html" });
+
+    const answer = await researchAndAnswer(question, vi.fn(), undefined, ["ISTINAF", "DANISTAY"], "sources-fast");
+
+    expect(searchDecisions).toHaveBeenCalledTimes(1);
+    expect(searchDecisions).toHaveBeenCalledWith(expect.objectContaining({ courtTypes: ["ISTINAFHUKUK", "DANISTAYKARAR"], page: 1 }));
+    expect(searchLegislation).not.toHaveBeenCalled();
+    expect(getDecisionDocument).toHaveBeenCalledTimes(5);
+    expect(vi.mocked(semanticRerank).mock.calls[0][1].map((source) => source.id)).toEqual(["9001", "9002", "9003", "9004"]);
+    expect(answer.searchedSources).toEqual(["ISTINAF", "DANISTAY"]);
+    expect(answer.sources).toHaveLength(3);
+    expect(answer.limitations).toContain("Bazı resmî belgeler okunamadı. Arama sonuçları eksik olabilir.");
+    for (const source of answer.sources) {
+      expect(source.excerpt.length).toBeLessThanOrEqual(1600);
+      expect(source.excerpt).not.toMatch(/[\uD800-\uDFFF]/u);
+      expect(source.evidenceComplete).toBe(false);
+    }
+  });
+
+  it("karar ve mevzuat adayları bütçeyi paylaşırken iki seçilen kaynak türünü de dener", async () => {
+    vi.stubEnv("SEMANTIC_CANDIDATES", "40");
+    vi.stubEnv("MAX_SOURCES", "8");
+    vi.mocked(searchDecisions).mockResolvedValue({ total: 30, decisions: decisionCandidates });
+    const lawCandidates = Array.from({ length: 4 }, (_, index) => ({ ...obligationsCode, legislationId: `law-${index}` }));
+    vi.mocked(searchLegislation).mockResolvedValue({ total: 4, documents: lawCandidates });
+    vi.mocked(getLegislationDocument).mockRejectedValue(new Error("HTTP 503"));
+    vi.mocked(getDecisionDocument).mockResolvedValue({ text: matchedParagraph.repeat(5), mimeType: "text/html" });
+
+    const answer = await researchAndAnswer(question, vi.fn(), undefined, ["KYB", "MEVZUAT"], "sources-fast");
+
+    expect(searchDecisions).toHaveBeenCalledWith(expect.objectContaining({ courtTypes: ["KYB"] }));
+    expect(searchLegislation).toHaveBeenCalledWith(expect.objectContaining({ number: "6098" }));
+    expect(getLegislationDocument).toHaveBeenCalledTimes(3);
+    expect(getDecisionDocument).toHaveBeenCalledTimes(2);
+    expect(answer.sources).toHaveLength(2);
+    expect(answer.sources.every((source) => source.evidenceComplete && source.excerpt === matchedParagraph.repeat(5))).toBe(true);
+  });
+
+  it("daha küçük ayarlanmış aday ve sonuç sınırlarını uygulayıp mevzuat kesitini işaretler", async () => {
+    vi.stubEnv("SEMANTIC_CANDIDATES", "3");
+    vi.stubEnv("MAX_SOURCES", "2");
+    vi.mocked(searchDecisions).mockResolvedValue({ total: 10, decisions: decisionCandidates });
+    vi.mocked(searchLegislation).mockResolvedValue({ total: 1, documents: [obligationsCode] });
+    vi.mocked(getLegislationDocument).mockResolvedValue({
+      text: obligationsCodeText + " Konut gereksinimi nedeniyle tahliye.".repeat(70), mimeType: "text/html",
+    });
+    vi.mocked(getDecisionDocument).mockResolvedValue({ text: matchedParagraph.repeat(5), mimeType: "text/html" });
+
+    const answer = await researchAndAnswer(question, vi.fn(), undefined, ["YARGITAY", "MEVZUAT"], "sources-fast");
+
+    expect(getLegislationDocument).toHaveBeenCalledTimes(1);
+    expect(getDecisionDocument).toHaveBeenCalledTimes(2);
+    expect(answer.sources.map((source) => source.kind)).toEqual(["legislation", "decision"]);
+    expect(answer.sources[0].excerpt).toContain("MADDE 350");
+    expect(answer.sources[0].excerpt.length).toBeLessThanOrEqual(1600);
+    expect(answer.sources[0].evidenceComplete).toBe(false);
+  });
+
+  it("normal kaynak aramasında kapsamlı model kanıtının tamamını döndürülmüş karar kesiti saymaz", async () => {
+    const body = matchedParagraph.repeat(70);
+    vi.mocked(searchDecisions).mockResolvedValue({ total: 1, decisions: [decisionCandidates[0]] });
+    vi.mocked(getDecisionDocument).mockResolvedValue({ text: body, mimeType: "text/html" });
+
+    const answer = await researchAndAnswer(question, vi.fn(), undefined, ["YARGITAY"], "sources");
+
+    const source = answer.sources[0];
+    expect(source.excerpt.length).toBeGreaterThan(1600);
+    expect(source.excerpt.length).toBeLessThan(body.length);
+    expect(source.evidenceComplete).toBe(false);
+    expect(vi.mocked(semanticRerank).mock.calls[0][1][0].text).toBe(body);
+  });
+});
+
 describe("anlamsal eleme eşiği", () => {
   const question = "Konut ihtiyacı nedeniyle tahliye davasının şartları nasıl değerlendirilir?";
   // Her iki karar da kelime eşleşmesinden geçer. Böylece aradaki tek fark
@@ -463,7 +548,8 @@ describe("anlamsal eleme eşiği", () => {
   async function runWithScores(
     provider: "openai-embedding" | "deepseek-rerank",
     strong: number,
-    weak: number
+    weak: number,
+    mode: "sources" | "sources-fast" = "sources"
   ) {
     vi.mocked(searchDecisions).mockResolvedValue({
       total: 2,
@@ -478,7 +564,7 @@ describe("anlamsal eleme eşiği", () => {
       results: [{ id: "9001", score: strong }, { id: "9002", score: weak }],
     });
 
-    const answer = await researchAndAnswer(question, vi.fn(), undefined, ["YARGITAY"], "sources");
+    const answer = await researchAndAnswer(question, vi.fn(), undefined, ["YARGITAY"], mode);
     return answer.sources.map((source) => (source as { documentId?: string }).documentId);
   }
 
@@ -501,6 +587,10 @@ describe("anlamsal eleme eşiği", () => {
 
   it("tüm puanlar eşik altında kalırsa elenen kararları geri getirmez", async () => {
     expect(await runWithScores("deepseek-rerank", 0.15, 0.1)).toEqual([]);
+  });
+
+  it("hızlı ön taramada da sağlayıcı eşiğinin altında kalan kararı eler", async () => {
+    expect(await runWithScores("deepseek-rerank", 0.5, 0.33, "sources-fast")).toEqual(["9001"]);
   });
 
   it("boş eşik ayarını sıfır olarak yorumlamaz", async () => {

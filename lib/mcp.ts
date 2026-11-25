@@ -123,22 +123,25 @@ function decisionMetadata(summary: DecisionSummary) {
   return { court, chamber, esasNo, kararNo, date, finalization, bedestenDocumentId: documentId };
 }
 
-function documentTextDigest(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
+function documentIntegrity(text: string) {
+  return {
+    documentSha256: createHash("sha256").update(text, "utf8").digest("hex"),
+    documentBytes: Buffer.byteLength(text, "utf8"),
+  };
 }
 
 function documentContinuation(
   kind: "decision" | "legislation",
   summary: (DecisionSummary | z.infer<typeof legislationTokenSchema>) & { pagination?: z.infer<typeof paginationSchema> },
   currentToken: string | undefined,
-  text: string,
+  digest: string,
   nextPage: number | null,
 ): string | null {
   if (nextPage === null) return null;
   if (summary.pagination && currentToken) return currentToken;
   return issueSourceToken(kind, {
     ...summary,
-    pagination: { pageChars: PAGE_CHARS, digest: documentTextDigest(text) },
+    pagination: { pageChars: PAGE_CHARS, digest },
   });
 }
 
@@ -197,10 +200,11 @@ export function createMcpServer(): McpServer {
           .max(5)
           .default(["YARGITAY", "ISTINAF", "DANISTAY", "KYB", "MEVZUAT"])
           .describe("Taranacak kaynaklar. Karar kaynakları ve MEVZUAT birlikte veya ayrı seçilebilir."),
+        hizli: z.boolean().default(false).describe("Kısa bir ön tarama için true. En fazla beş belge incelenir ve üç kaynak döner."),
       },
       annotations: readOnlyAnnotations,
     },
-    async ({ soru, kaynaklar }, extra) => {
+    async ({ soru, kaynaklar, hizli }, extra) => {
       try {
         const warnings: string[] = [];
         const answer = await researchAndAnswer(
@@ -208,7 +212,7 @@ export function createMcpServer(): McpServer {
           (event) => { if (event.type === "warning") warnings.push(event.message); },
           extra.signal,
           kaynaklar as ResearchSource[],
-          "sources"
+          hizli ? "sources-fast" : "sources"
         );
         const decisions = answer.sources
           .filter((source) => source.kind === "decision")
@@ -252,6 +256,7 @@ export function createMcpServer(): McpServer {
           });
         return result({
           semantic: true,
+          ...(hizli ? { fast: true } : {}),
           verified: answer.sources.length > 0,
           partial: warnings.length > 0,
           warnings: [...new Set([...warnings, ...answer.limitations])],
@@ -261,6 +266,7 @@ export function createMcpServer(): McpServer {
           presentation: {
             order: ["legislation", "decisions"],
             rules: [
+              ...(hizli ? ["Sonuçları sınırlı bir ön tarama olarak sun. Kullanıcı daha geniş tarama isterse hizli=false ile yeniden ara."] : []),
               "Yalnızca decisions ve legislation dizilerindeki doğrulanmış metinleri kullan.",
               "Kullanıcı istemedikçe hukukî yorum, özet veya sonuç çıkarma; ilgili maddeyi ve kararı doğrudan göster.",
               "sourceToken teknik bir araç belirtecidir; kullanıcıya gösterme veya kaynak olarak yazma.",
@@ -351,15 +357,18 @@ export function createMcpServer(): McpServer {
         const lookup = await lookupDecision(kunye);
         switch (lookup.status) {
           case "found": {
-            const view = readDocumentView(lookup.document.text, undefined, 1);
+            const { text } = lookup.document;
+            const integrity = documentIntegrity(text);
+            const view = readDocumentView(text, undefined, 1);
             const sourceToken = documentContinuation(
-              "decision", lookup.decision, undefined, lookup.document.text, view.fields.nextPage
+              "decision", lookup.decision, undefined, integrity.documentSha256, view.fields.nextPage
             );
             return result({
               status: "found",
               verified: true,
               metadata: decisionMetadata(lookup.decision),
               ...view.fields,
+              ...integrity,
               sourceToken,
               sourceUrl: `https://mevzuat.adalet.gov.tr/ictihat/${lookup.decision.documentId}`,
               warning: sourceToken
@@ -413,13 +422,13 @@ export function createMcpServer(): McpServer {
         const summary = decisionTokenSchema.parse(verifySourceToken(sourceToken, "decision"));
         const cached = await readDecisionCache(summary.documentId);
         const document = cached ?? await getDecisionDocument(summary.documentId);
-        if (summary.pagination) {
-          if (documentTextDigest(document.text) !== summary.pagination.digest) {
-            throw new Error("Karar metni değişti. Künyeden yeniden arama yapıp ilk sayfadan başlayın.");
-          }
-        } else {
+        if (!summary.pagination) {
           const verification = verifyDecisionDocument(summary, document.text);
           if (!verification.verified) throw new Error(`Karar doğrulanamadı: ${verification.reason}`);
+        }
+        const integrity = documentIntegrity(document.text);
+        if (summary.pagination && integrity.documentSha256 !== summary.pagination.digest) {
+          throw new Error("Karar metni değişti. Künyeden yeniden arama yapıp ilk sayfadan başlayın.");
         }
         if (!cached) await writeDecisionCache(summary.documentId, document).catch(() => undefined);
 
@@ -428,7 +437,8 @@ export function createMcpServer(): McpServer {
           verified: true,
           metadata: decisionMetadata(summary),
           ...view.fields,
-          sourceToken: documentContinuation("decision", summary, sourceToken, document.text, view.fields.nextPage),
+          ...integrity,
+          sourceToken: documentContinuation("decision", summary, sourceToken, integrity.documentSha256, view.fields.nextPage),
           sourceUrl: `https://mevzuat.adalet.gov.tr/ictihat/${summary.documentId}`,
           warning: view.warning("karar"),
         });
@@ -518,7 +528,8 @@ export function createMcpServer(): McpServer {
           document = await getLegislationDocument(summary.legislationId);
           await writeLegislationCache(summary.legislationId, document).catch(() => undefined);
         }
-        if (summary.pagination && documentTextDigest(document.text) !== summary.pagination.digest) {
+        const integrity = documentIntegrity(document.text);
+        if (summary.pagination && integrity.documentSha256 !== summary.pagination.digest) {
           throw new Error("Mevzuat metni değişti. Mevzuatı yeniden arayıp ilk sayfadan başlayın.");
         }
         const view = readDocumentView(document.text, odak ?? summary.name, sayfa, summary.pagination?.pageChars);
@@ -534,7 +545,8 @@ export function createMcpServer(): McpServer {
             bedestenLegislationId: summary.legislationId,
           },
           ...view.fields,
-          sourceToken: documentContinuation("legislation", summary, sourceToken, document.text, view.fields.nextPage),
+          ...integrity,
+          sourceToken: documentContinuation("legislation", summary, sourceToken, integrity.documentSha256, view.fields.nextPage),
           sourceUrl: summary.url ?? "https://mevzuat.adalet.gov.tr/",
           warning: `${view.warning("mevzuat")} Yürürlük ve değişiklik geçmişini ayrıca kontrol et.`,
         });

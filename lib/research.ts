@@ -31,6 +31,9 @@ import { DEFAULT_MIN_SCORE, semanticRerank } from "./semantic";
 export const RESEARCH_SOURCES = ["YARGITAY", "ISTINAF", "DANISTAY", "KYB", "MEVZUAT"] as const;
 export type ResearchSource = (typeof RESEARCH_SOURCES)[number];
 export const DEFAULT_RESEARCH_SOURCES: ResearchSource[] = ["YARGITAY"];
+const FAST_MAX_SOURCES = 3;
+const FAST_CANDIDATE_LIMIT = 5;
+const FAST_EXCERPT_CHARS = 1600;
 
 type DecisionSource = DecisionSummary & {
   kind: "decision";
@@ -698,10 +701,11 @@ export async function researchAndAnswer(
   onProgress: (event: ProgressEvent) => void,
   signal?: AbortSignal,
   selectedSources: ResearchSource[] = DEFAULT_RESEARCH_SOURCES,
-  outputMode: "analysis" | "sources" = "analysis",
+  outputMode: "analysis" | "sources" | "sources-fast" = "analysis",
   model?: string
 ): Promise<VerifiedAnswer> {
   signal?.throwIfAborted();
+  const fast = outputMode === "sources-fast";
   const selected = RESEARCH_SOURCES.filter((source) => selectedSources.includes(source));
   if (selected.length === 0) throw new Error("En az bir araştırma kaynağı seçilmelidir");
   const decisionCollections: Partial<Record<ResearchSource, DecisionCollection>> = {
@@ -736,12 +740,14 @@ export async function researchAndAnswer(
   // Mevzuatla birlikte yalnızca iki karar göstermek seçilen mahkeme
   // kapsamını gereksiz yere daraltıyordu. Aday indirme sayısı değişmeden,
   // doğrulanan sonuçların altıya kadar gösterilmesine izin veriyoruz.
-  const maxSources = boundedSetting(process.env.MAX_SOURCES, 6, 1, 8);
+  const configuredMaxSources = boundedSetting(process.env.MAX_SOURCES, 6, 1, 8);
+  const maxSources = fast ? Math.min(configuredMaxSources, FAST_MAX_SOURCES) : configuredMaxSources;
   const maxEvidenceChars = boundedSetting(process.env.MAX_EVIDENCE_CHARS, 120_000, 60_000, 240_000);
   // Karar havuzu önce geniş tutulur, ardından tam metin doğrulaması ve
   // anlamsal elemeden geçer. Bu sayı sonuçta gösterilecek karar sayısı değil,
   // indirilecek aday sayısıdır.
-  const semanticCandidateLimit = boundedSetting(process.env.SEMANTIC_CANDIDATES, 20, 1, 40);
+  const configuredCandidateLimit = boundedSetting(process.env.SEMANTIC_CANDIDATES, 20, 1, 40);
+  const semanticCandidateLimit = fast ? Math.min(configuredCandidateLimit, FAST_CANDIDATE_LIMIT) : configuredCandidateLimit;
   onProgress({ type: "status", message: "Arama planı hazırlanıyor" });
   const plan = await createResearchPlan(question, selected, searchesDecisions, searchesLegislation, signal, model);
   signal?.throwIfAborted();
@@ -837,11 +843,14 @@ export async function researchAndAnswer(
   }
 
   const legislationTarget = searchesLegislation ? Math.min(plan.legislation.length || 1, searchesDecisions ? 1 : 2, maxSources) : 0;
+  // Hızlı taramada iki koleksiyon seçildiyse karar adaylarına da bütçe ayır.
+  const reservedDecisionAttempts = fast && candidates.size > 0 ? Math.min(2, semanticCandidateLimit - 1) : 0;
+  const legislationAttemptLimit = fast ? Math.min(4, semanticCandidateLimit - reservedDecisionAttempts) : 4;
   let legislationAttempts = 0;
   for (const candidate of [...legislationCandidates.values()].sort((a, b) => b.score - a.score)) {
     signal?.throwIfAborted();
     const current = [...evidence.values()].filter((source) => source.kind === "legislation").length;
-    if (current >= legislationTarget || evidence.size >= maxSources || legislationAttempts >= 4) break;
+    if (current >= legislationTarget || evidence.size >= maxSources || legislationAttempts >= legislationAttemptLimit) break;
     legislationAttempts += 1;
     try {
       await verifyLegislationCandidate(
@@ -863,11 +872,12 @@ export async function researchAndAnswer(
   }
 
   const decisionTarget = searchesDecisions ? Math.max(0, maxSources - evidence.size) : 0;
+  const decisionAttemptLimit = fast ? semanticCandidateLimit - legislationAttempts : semanticCandidateLimit + 2;
   const loadedDecisions: LoadedDecision[] = [];
   let decisionAttempts = 0;
   for (const summary of candidates.values()) {
     signal?.throwIfAborted();
-    if (loadedDecisions.length >= semanticCandidateLimit || decisionTarget <= 0 || decisionAttempts >= semanticCandidateLimit + 2) break;
+    if (loadedDecisions.length >= semanticCandidateLimit || decisionTarget <= 0 || decisionAttempts >= decisionAttemptLimit) break;
     decisionAttempts += 1;
     try {
       loadedDecisions.push(await loadDecisionCandidate(
@@ -957,7 +967,7 @@ export async function researchAndAnswer(
     };
   }
 
-  if (outputMode === "sources") {
+  if (outputMode !== "analysis") {
     return {
       mode: "sources",
       title: "Bulunan kaynaklar",
@@ -965,7 +975,16 @@ export async function researchAndAnswer(
       summarySourceIds: [],
       sections: [],
       limitations: [...warnings],
-      sources: sources.map(({ body: _body, ...source }) => source),
+      sources: sources.map(({ body, ...source }) => {
+        if (!fast) {
+          const evidenceComplete = source.evidenceComplete && (source.kind === "legislation" || source.excerpt === body);
+          return { ...source, evidenceComplete };
+        }
+        const selected = selectEvidence(source.kind === "decision" ? body : source.excerpt, question, FAST_EXCERPT_CHARS);
+        // Kesit sınırı bir UTF-16 çiftinin ortasına denk gelebilir.
+        const excerpt = selected.text.replace(/[\uD800-\uDFFF]/gu, "");
+        return { ...source, excerpt, evidenceComplete: source.evidenceComplete && selected.complete && excerpt === selected.text };
+      }),
       searchedSources: selected,
     };
   }

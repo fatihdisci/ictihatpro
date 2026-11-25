@@ -1,0 +1,6 @@
+name: ictihat-dosya
+version: 1.0.0
+description: İçtihatPro'dan doğrulanmış karar metnini Telegram'a TXT dosyası olarak hazırlar.
+kind: standalone
+provides_tools:
+  - ictihat_karar_dosyasi

@@ -1,10 +1,12 @@
-# ChatGPT MCP kurulumu
+# İçtihatPro MCP
 
-Bu proje Vercel üzerinde salt-okunur bir Streamable HTTP MCP sunucusu sağlar:
+Kişisel sunucu sekiz salt okunur aracı Streamable HTTP üzerinden sunar.
 
 ```text
 https://ictihatpro.vercel.app/api/mcp
 ```
+
+Üretimde istemci her isteğe `Authorization: Bearer <kişisel anahtar>` başlığını ekler. Tarayıcı ön kontrolü `OPTIONS` anahtar gerektirmez. [Hermes ve Telegram kurulumu](integrations/hermes/README.md)
 
 ## Araçlar
 
@@ -21,9 +23,15 @@ https://ictihatpro.vercel.app/api/mcp
 
 `mevzuat_getir` kanunun tamamını indirip odak sorusuna göre kesit üretir; uzun kanunlarda bu kesit eksik kalabilir ve madde sınırları metinden regex'le tahmin edilir. Belirli bir madde soruluyorsa (ör. "TMK 166") `mevzuat_ara → mevzuat_madde_listesi → mevzuat_madde_getir` sırası kullanılmalıdır: bu yolda madde numarası, başlığı ve kimliği resmî servisten gelir, metin kesintisizdir ve `evidenceComplete` her zaman `true` döner.
 
+### Konu araştırmasında hızlı tarama
+
+`ictihat_semantik_ara` için isteğe bağlı `hizli: true`, ilk yanıtı beş aday belge açma denemesi ve en fazla üç doğrulanmış kaynakla sınırlar. Daha düşük sunucu sınırları geçerlidir. Her kaynağın gösterilen pasajı en çok 1.600 karakterdir. Seçilen mahkemeler, mevzuat kapsamı, künye doğrulaması ve sıralama eşiği korunur. Geniş tarama için seçeneği kaldırın. Sonuçtaki kaynak belirteçleriyle metnin tamamına erişilebilir.
+
 ### Uzun belgelerde sayfalama
 
 `ictihat_kunye_ile_getir` aracının `kunye` parametresine örneğin `Yargıtay 9. HD, E. 2023/1234, K. 2024/5678, T. 12.03.2024` biçiminde bir künye gönderilir. `status=found` ile dönen `text` alanı metnin ilk sayfasıdır. `nextPage` varsa aynı `sourceToken` ve `sayfa=nextPage` ile `ictihat_getir` çağrılır. `nextPage=null` olana kadar `text` alanları araya ayraç eklemeden sırayla birleştirilir. Belirteç doğrulanan metne bağlıdır. Belge değişirse künyeden aramayı tekrarlayıp ilk sayfadan başlanır.
+
+Başarılı karar ve mevzuat belge yanıtlarında `documentBytes` ve `documentSha256` tam metnin UTF-8 bayt sayısını ve SHA-256 özetini verir. Değerler kesitte ve her sayfada aynıdır. Dosyaya dönüştüren istemci, sırasıyla alınan ham `text` alanlarını birleştirip iki değeri de doğrular. `sourceToken` opaktır.
 
 `ictihat_getir` ve `mevzuat_getir` varsayılan olarak odakla ilişkili bir kesit döndürür. Belge kesildiğinde `evidenceComplete=false` olur ve `totalPages` alanı belgenin kaç sayfa olduğunu bildirir. Tam metni sırayla okumak için son yanıttaki `sourceToken` ve `sayfa=nextPage` ile aynı araç çağrılır. Yanıttaki belirteç, metne ve sayfa boyutuna bağlıdır. Belge değişirse arama tekrarlanır ve ilk sayfadan başlanır. `nextPage` sonraki sayfayı, `null` sayfalamanın sonunu belirtir; kesit modunda eksik metni okumaya başlamak için `nextPage=1` döner. Sayfalar mümkünse satır sonlarında bölünür; uzun ve satır sonu olmayan metinlerde karakter sınırı uygulanır. Semantik aramada da her karar ve mevzuat kaynağı için `evidenceComplete` alanı döner. Sayfa boyutu `MCP_PAGE_CHARS` ile 2.000–60.000 karakter arasında değiştirilebilir (varsayılan 25.000). Var olmayan bir sayfa istenirse son sayfayı tekrarlamak yerine hata döner. Madde listesi de `nextPage` alanını kullanır.
 
@@ -38,7 +46,7 @@ https://ictihatpro.vercel.app/api/mcp
 
 ## HTTP taşıması ve önbellek
 
-Endpoint oturumsuz çalışır: JSON-RPC istekleri `POST`, CORS ön kontrolü `OPTIONS` üzerinden alınır. Bağımsız SSE akışı ve oturum silme desteklenmediği için `GET`/`DELETE` durum kodu 405 döndürür. Her POST tek JSON-RPC mesajı içerir; toplu istekler kabul edilmez. İstek başlıklarında `Content-Type: application/json` ve `Accept: application/json, text/event-stream` bulunmalıdır.
+Sunucu oturumsuz çalışır. Her `POST`, `Content-Type: application/json` ve `Accept: application/json, text/event-stream` başlıklarıyla tek bir JSON-RPC mesajı taşır. Geçerli erişim bilgisiyle yapılan `GET` ve `DELETE` istekleri 405 döndürür. Erişim doğrulaması gövde okuma ve kota sayımından önce çalışır.
 
 İstek gövdesi, `Content-Length` başlığından bağımsız olarak gerçek UTF-8 byte sayısıyla 100.000 byte ile sınırlıdır. Yanıtlarda CORS ve `Cache-Control: no-store` korunur. İstek 110 saniyede tamamlanmazsa 504 döner; istemci bağlantıyı iptal ettiğinde veya işlem bittiğinde MCP sunucusu kapatılır. HTTP kota yanıtının `Retry-After` başlığı tarayıcı istemcilerine açıktır.
 
@@ -72,8 +80,9 @@ Uygulama karar aramasında `YARGITAYKARARI`, `DANISTAYKARAR`, `ISTINAFHUKUK` ve 
 - Karar kaynağı doğrulanmış metindir. `ictihat_getir` ile metni açmak veya künye aramasında sonraki sayfaları okumak için 30 dakika geçerli, HMAC imzalı kaynak belirteci kullanılır.
 - İmza anahtarı mevcut `SESSION_SECRET` değerinden ayrı bir bağlam etiketiyle türetilir.
 - DeepSeek anahtarı MCP yanıtına veya ChatGPT'ye gönderilmez.
-- Endpoint saatlik IP bazlı 60 MCP POST isteğiyle sınırlıdır.
-- İlk kişisel prototip kimlik doğrulamasızdır. URL'yi bilen biri kamuya açık sorgu araçlarını çağırabilir; özel veri veya yazma aracı eklenmeden önce OAuth zorunlu kılınmalıdır.
+- Kişisel anahtarın saatlik kotaları semantik araştırma için 12, geçerli imzalı devam sayfaları için 240, genel işlemler için 60 çağrıdır. Sağlayıcı kotası ayrıca uygulanır. Paylaşılan KV tanımlandığında MCP sayaçları sunucu örnekleri arasında ortaktır.
+- Üretimde `MCP_AUTH_TOKEN` veya `MCP_AUTH_TOKEN_SHA256` gerekir. İkinci seçenek, sunucuda rastgele üretilmiş anahtarın yalnızca SHA-256 özetini tutar. İkisi de tanımlıysa `MCP_AUTH_TOKEN` önceliklidir. Anahtar ayarı eksik ya da biçimi geçersizse üretim erişimi 401 verir. Yerel geliştirmede her iki değişkenin kaldırılması anahtarsız test yapılmasına izin verir.
+- `GET /api/health` uygulamanın ayakta olduğunu bildirir. Vercel Cron `CRON_SECRET` değerini Bearer olarak gönderdiğinde karar araması, mevzuat araması ve madde ağacı ayrıca sınanır. Bu kontrollerin ortak kotası saatte dörttür.
 
 ## ChatGPT'de bağlama
 
@@ -82,9 +91,9 @@ Codex masaüstü uygulamasında `Settings → MCP servers → Add server` yolund
 1. **Ad:** `İçtihat ve Mevzuat Asistanı`
 2. **Tür:** `Akış destekli HTTP`
 3. **URL:** `https://ictihatpro.vercel.app/api/mcp`
-4. Taşıyıcı token, başlıklar ve ortam değişkenlerini ilk sürümde boş bırakın.
+4. İstemcinin Bearer anahtarı alanına kişisel MCP anahtarını girin. Özel HTTP başlığı destekleyen istemcilerde aynı değer `Authorization: Bearer <kişisel anahtar>` olarak ayarlanabilir.
 5. Kaydettikten sonra uygulamayı yeniden başlatın ve yeni bir görevde `/mcp` ile bağlantıyı doğrulayın.
 
 Sunucu, doğal dildeki Türk hukuku sorularında araçlar adını anılmadan önce kullanılacak şekilde yönergeler yayımlar. Örneğin “Muvazaalı işlemde ispat yükü için ilgili kararları ve kanun maddelerini getir” doğrudan yazılabilir. Araç seçimi istemci modelinin kararı olduğundan yüzde yüz zorlayıcı bir anahtar yoktur; MCP bağlantısı etkin ve araçlar açık olmalıdır. `sourceToken` yalnızca kararın veya mevzuatın uzun metnini açmak için araçlar arasında kullanılır; kullanıcıya gösterilmez.
 
-ChatGPT webde özel MCP uygulaması kullanılıyorsa uygulamanın araç listesini yenileyin. Yeni bir sohbette uygulamayı seçin ve aynı doğal dildeki istemi kullanın. Araç tanımı güncellendiğinde ChatGPT, yeni şemayı ancak uygulamanın **Refresh/Yenile** işlemi sonrasında görür.
+İstemcinin kimlik doğrulama seçeneği kişisel Bearer başlığını desteklemelidir. Önceden anahtarsız bağlanan istemciler bu dağıtımda 401 alır. OAuth gerektiren istemciler için ayrıca bir OAuth entegrasyonu gerekir.

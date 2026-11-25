@@ -1,7 +1,9 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { readBoundedBody } from "@/lib/request-body";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { clientAddress } from "@/lib/auth";
 import { createMcpServer } from "@/lib/mcp";
+import { mcpQuotaForRequest } from "@/lib/mcp-rate-limit";
 import { rateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -12,7 +14,7 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, MCP-Protocol-Version, MCP-Session-Id, Last-Event-ID",
-  "Access-Control-Expose-Headers": "MCP-Protocol-Version, MCP-Session-Id, Retry-After",
+  "Access-Control-Expose-Headers": "MCP-Protocol-Version, MCP-Session-Id, Retry-After, WWW-Authenticate",
 };
 
 function withCors(response: Response): Response {
@@ -24,9 +26,27 @@ function withCors(response: Response): Response {
 
 const MAX_BODY_BYTES = 100_000;
 const REQUEST_TIMEOUT_MS = 110_000;
+const BEARER_TOKEN = /^[-A-Za-z0-9._~+/]{32,512}={0,2}$/;
 
 function rpcError(status: number, code: number, message: string, headers?: HeadersInit): Response {
   return withCors(Response.json({ jsonrpc: "2.0", id: null, error: { code, message } }, { status, headers }));
+}
+
+function isMcpAuthorized(request: Request): boolean {
+  const expected = process.env.MCP_AUTH_TOKEN;
+  const fingerprint = process.env.MCP_AUTH_TOKEN_SHA256;
+  if (expected === undefined && fingerprint === undefined) return process.env.NODE_ENV !== "production";
+
+  const credential = request.headers.get("authorization")?.match(/^Bearer +([^ ]+)$/i)?.[1];
+  if (!credential || !BEARER_TOKEN.test(credential)) return false;
+
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  if (expected !== undefined) {
+    if (expected !== expected.trim() || !BEARER_TOKEN.test(expected)) return false;
+    return timingSafeEqual(digest(credential), digest(expected));
+  }
+  return typeof fingerprint === "string" && fingerprint.length === 64 && /^[0-9a-f]{64}$/i.test(fingerprint)
+    && timingSafeEqual(digest(credential), Buffer.from(fingerprint, "hex"));
 }
 
 async function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -45,6 +65,11 @@ async function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promis
 
 async function handle(request: Request): Promise<Response> {
   if (request.method === "OPTIONS") return withCors(new Response(null, { status: 204 }));
+  if (!isMcpAuthorized(request)) {
+    return rpcError(401, -32000, "MCP erişimi için geçerli bir Bearer belirteci gerekli", {
+      "WWW-Authenticate": 'Bearer realm="ictihat-mcp"',
+    });
+  }
   // Oturumsuz sunucuda bağımsız SSE akışı veya silinecek oturum yoktur.
   if (request.method !== "POST") {
     return rpcError(405, -32000, "Bu sunucu yalnızca POST isteklerini destekler", { Allow: "POST, OPTIONS" });
@@ -57,10 +82,6 @@ async function handle(request: Request): Promise<Response> {
     signal.throwIfAborted();
     const contentLength = Number(request.headers.get("content-length") ?? "0");
     if (contentLength > MAX_BODY_BYTES) return rpcError(413, -32000, "MCP isteği çok büyük");
-    const limit = await rateLimit(`mcp:${clientAddress(request)}`, 60, 60 * 60 * 1000);
-    if (!limit.allowed) {
-      return rpcError(429, -32000, "Saatlik MCP istek sınırı doldu", { "Retry-After": String(limit.retryAfterSeconds) });
-    }
     const accept = request.headers.get("accept") ?? "";
     if (!accept.includes("application/json") || !accept.includes("text/event-stream")) {
       return rpcError(406, -32000, "Accept application/json ve text/event-stream içermeli");
@@ -78,6 +99,14 @@ async function handle(request: Request): Promise<Response> {
       return rpcError(400, -32700, "Geçersiz JSON");
     }
     if (Array.isArray(parsedBody)) return rpcError(400, -32600, "Toplu MCP istekleri desteklenmiyor");
+
+    const { bucket, limit } = mcpQuotaForRequest(parsedBody);
+    const actor = process.env.MCP_AUTH_TOKEN !== undefined || process.env.MCP_AUTH_TOKEN_SHA256 !== undefined
+      ? "owner" : clientAddress(request);
+    const quota = await rateLimit(`mcp:${bucket}:${actor}`, limit, 60 * 60 * 1000);
+    if (!quota.allowed) {
+      return rpcError(429, -32000, "Bu işlem için saatlik MCP istek sınırı doldu", { "Retry-After": String(quota.retryAfterSeconds) });
+    }
 
     const server = createMcpServer();
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
