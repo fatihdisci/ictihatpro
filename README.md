@@ -10,6 +10,12 @@ Türk hukuk araştırması için web arayüzü ve sekiz salt okunur MCP aracı. 
 
 Örnek künye olarak `Yargıtay 12. HD, E. 2022/9482, K. 2023/3369, T. 15.05.2023` kullanılabilir. Künye araması ve belge okuma model anahtarı gerektirmez. Metin çıkarma, yayımlanan HTML ve düz metin belgelerinin yanı sıra metin katmanı olan PDF'leri destekler.
 
+## Bir asistanla başlama
+
+Depo kökünü açıp çalışılacak dalı veya commit’i ve hedefi belirtin. Asistandan [proje rehberini](AGENTS.md) okumasını isteyin. Örneğin “Künyeden karar bulma akışını incele, kaynak kimliği ve tam metin doğrulamasını çevrimdışı testlerle sınayıp sonucu bildir” diye başlayabilirsiniz.
+
+MCP değişikliklerinde [araç ve HTTP sözleşmesine](MCP.md), Telegram akışında [Hermes entegrasyon rehberine](integrations/hermes/README.md) bakın. İlk doğrulama için [rehberdeki çevrimdışı komutları](AGENTS.md#yerel-doğrulama) kullanın. Canlı Bedesten, model ve Telegram kontrollerini göreviniz gerektirdiğinde ayrıca belirtin.
+
 ## Telegram'dan kullanım
 
 Hermes botuna özel sohbette `/karar Yargıtay 12. HD, E. 2022/9482, K. 2023/3369` yazın. Bu komut kararı model çağrısı kullanmadan indirir. Hermes, yayımlanan tam metni UTF-8 TXT olarak ekler ve resmî kayıt bağlantısını verir. Aynı künyeyle birden fazla kayıt eşleşirse komuta daire veya tarih ekleyebilirsiniz.
