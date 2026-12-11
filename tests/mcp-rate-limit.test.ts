@@ -25,8 +25,16 @@ describe("MCP istek kotası", () => {
     expect(mcpQuotaForRequest(call("ictihat_semantik_ara"))).toEqual(RESEARCH);
     expect(mcpQuotaForRequest(call("ictihat_ara"))).toEqual(DEFAULT);
     expect(mcpQuotaForRequest(call("ictihat_kunye_ile_getir"))).toEqual(DEFAULT);
-    expect(mcpQuotaForRequest({ jsonrpc: "2.0", id: 2, method: "initialize" })).toEqual(DEFAULT);
-    expect(mcpQuotaForRequest({ jsonrpc: "2.0", id: 3, method: "tools/list" })).toEqual(DEFAULT);
+  });
+
+  it("bağlantı ve canlılık isteklerini araç kotasından ayrı sayar", () => {
+    const PROTOCOL = { bucket: "protocol", limit: 600 };
+    expect(mcpQuotaForRequest({ jsonrpc: "2.0", id: 2, method: "initialize" })).toEqual(PROTOCOL);
+    expect(mcpQuotaForRequest({ jsonrpc: "2.0", id: 3, method: "tools/list" })).toEqual(PROTOCOL);
+    expect(mcpQuotaForRequest({ jsonrpc: "2.0", id: 4, method: "ping" })).toEqual(PROTOCOL);
+    expect(mcpQuotaForRequest({ jsonrpc: "2.0", method: "notifications/initialized" })).toEqual(PROTOCOL);
+    expect(mcpQuotaForRequest({ jsonrpc: "2.0", id: 5, method: "resources/list" })).toEqual(DEFAULT);
+    expect(mcpQuotaForRequest({ jsonrpc: "2.0", method: "tools/call" })).toEqual(DEFAULT);
   });
 
   it("iki tür imzalı devam belirtecine daha geniş belge kotası verir", () => {

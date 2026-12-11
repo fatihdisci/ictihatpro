@@ -1,13 +1,21 @@
-import { JSONRPCRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { JSONRPCNotificationSchema, JSONRPCRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { verifySourceToken } from "./source-token";
 
 const DEFAULT_QUOTA = { bucket: "default", limit: 60 } as const;
 const RESEARCH_QUOTA = { bucket: "research", limit: 12 } as const;
 const DOCUMENT_QUOTA = { bucket: "documents", limit: 240 } as const;
+// Bağlantı kurma ve canlılık istekleri ucuzdur; araç kotasını tüketmemeleri için ayrı sayılır.
+const PROTOCOL_QUOTA = { bucket: "protocol", limit: 600 } as const;
+const PROTOCOL_METHODS = new Set(["initialize", "ping", "tools/list"]);
 
 export function mcpQuotaForRequest(body: unknown) {
   const parsed = JSONRPCRequestSchema.safeParse(body);
-  if (!parsed.success || parsed.data.method !== "tools/call") return DEFAULT_QUOTA;
+  if (!parsed.success) {
+    const notification = JSONRPCNotificationSchema.safeParse(body);
+    return notification.success && notification.data.method.startsWith("notifications/") ? PROTOCOL_QUOTA : DEFAULT_QUOTA;
+  }
+  if (PROTOCOL_METHODS.has(parsed.data.method)) return PROTOCOL_QUOTA;
+  if (parsed.data.method !== "tools/call") return DEFAULT_QUOTA;
 
   const params = parsed.data.params;
   if (params?.name === "ictihat_semantik_ara") return RESEARCH_QUOTA;

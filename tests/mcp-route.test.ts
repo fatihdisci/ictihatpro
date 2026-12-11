@@ -39,7 +39,7 @@ describe("MCP HTTP uç noktası", () => {
     const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
     expect((await POST(request(ping, { Authorization: `Bearer ${fingerprint}` }))).status).toBe(401);
     expect((await POST(request(ping, { Authorization: `Bearer ${token}` }))).status).toBe(200);
-    expect(rateLimit).toHaveBeenLastCalledWith("mcp:default:owner", 60, 3_600_000);
+    expect(rateLimit).toHaveBeenLastCalledWith("mcp:protocol:owner", 600, 3_600_000);
     vi.stubEnv("MCP_AUTH_TOKEN_SHA256", fingerprint + "\n");
     expect((await POST(request(ping, { Authorization: `Bearer ${token}` }))).status).toBe(401);
   });

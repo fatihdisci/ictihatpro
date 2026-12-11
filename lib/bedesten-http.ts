@@ -137,20 +137,91 @@ function penalize(delayMs: number): void {
   lastRefillAt = now;
 }
 
+// Kamu servisine giden bağlantı ara sıra sıfırlanabiliyor veya geçici 5xx
+// dönüyor. Bu hatalar tek seferlik olduğundan kısa beklemeyle yeniden denenir;
+// zaman aşımı ve kota hatası yeniden denenmez.
+const RETRY_DELAYS_MS = [400, 1200];
+const RETRYABLE_STATUS = new Set([502, 503, 504]);
+const TRANSIENT_CODES = new Set([
+  "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EPIPE", "ETIMEDOUT", "EHOSTUNREACH",
+  "ENETUNREACH", "ENETDOWN", "EAI_AGAIN", "ENOTFOUND", "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_CLOSED",
+]);
+
+export class BedestenUnavailableError extends Error {
+  override name = "BedestenUnavailableError";
+}
+
+function causeCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && code) return code;
+    const nested = (current as { errors?: unknown[] }).errors;
+    current = Array.isArray(nested) && nested.length ? nested[0] : (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+function isTimeout(error: unknown): boolean {
+  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+}
+
+function isTransientNetworkError(error: unknown): boolean {
+  if (isTimeout(error)) return false;
+  const code = causeCode(error);
+  if (code) return TRANSIENT_CODES.has(code);
+  // undici bağlantı hatalarını nedeni belirsiz "fetch failed" TypeError'ı olarak verir.
+  return error instanceof TypeError && error.message === "fetch failed";
+}
+
+function describeNetworkError(prefix: string, error: unknown): Error {
+  if (isTimeout(error)) {
+    return new BedestenUnavailableError(`${prefix} 30 saniye içinde yanıt vermedi. Kısa süre sonra yeniden deneyin.`, { cause: error });
+  }
+  const code = causeCode(error);
+  return new BedestenUnavailableError(
+    `${prefix} servisine bağlanılamadı${code ? ` (${code})` : ""}. Kısa süre sonra yeniden deneyin.`,
+    { cause: error }
+  );
+}
+
+async function send(options: { base: string; path: string; payload: unknown; errorPrefix: string }): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    if (attempt === 0) {
+      await acquireToken();
+    } else {
+      await wait(RETRY_DELAYS_MS[attempt - 1]);
+      await acquireToken();
+    }
+    let response: Response;
+    try {
+      response = await fetch(options.base + options.path, {
+        method: "POST",
+        headers: DEFAULT_HEADERS,
+        body: JSON.stringify(options.payload),
+        signal: AbortSignal.timeout(30_000),
+        cache: "no-store",
+      });
+    } catch (error) {
+      if (attempt < RETRY_DELAYS_MS.length && isTransientNetworkError(error)) continue;
+      throw describeNetworkError(options.errorPrefix, error);
+    }
+    if (RETRYABLE_STATUS.has(response.status) && attempt < RETRY_DELAYS_MS.length) {
+      void response.body?.cancel().catch(() => undefined);
+      continue;
+    }
+    return response;
+  }
+}
+
 async function execute<T>(options: {
   base: string;
   path: string;
   payload: unknown;
   errorPrefix: string;
 }): Promise<T> {
-  await acquireToken();
-  const response = await fetch(options.base + options.path, {
-    method: "POST",
-    headers: DEFAULT_HEADERS,
-    body: JSON.stringify(options.payload),
-    signal: AbortSignal.timeout(30_000),
-    cache: "no-store",
-  });
+  const response = await send(options);
 
   if (response.status === 429) {
     const delay = retryDelay(response);
@@ -163,10 +234,13 @@ async function execute<T>(options: {
     throw new Error(`${options.errorPrefix} HTTP ${response.status}`);
   }
 
-  const body = (await response.json()) as {
-    data?: T;
-    metadata?: { FMTY?: string; FMU?: string; FMTE?: string };
-  };
+  let body: { data?: T; metadata?: { FMTY?: string; FMU?: string; FMTE?: string } };
+  try {
+    body = (await response.json()) as typeof body;
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error(`${options.errorPrefix} geçersiz yanıt döndürdü`);
+    throw describeNetworkError(options.errorPrefix, error);
+  }
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new Error(`${options.errorPrefix} geçersiz yanıt döndürdü`);
   }

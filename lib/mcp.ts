@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import * as z from "zod/v4";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { COURT_TYPES, getDecisionDocument, searchDecisions, verifyDecisionDocument, type DecisionSummary } from "./bedesten";
-import { isBedestenRateLimitError } from "./bedesten-http";
+import { BedestenUnavailableError, isBedestenRateLimitError } from "./bedesten-http";
 import { readArticleCache, readDecisionCache, readLegislationCache, writeArticleCache, writeDecisionCache, writeLegislationCache } from "./cache";
 import { lookupDecision } from "./decision-lookup";
 import { PAGE_CHARS, paginateText, selectEvidence } from "./evidence";
@@ -164,6 +164,17 @@ function failure(error: unknown) {
         retryAfterSeconds: error.retryAfterSeconds,
         message,
       },
+    };
+  }
+  // Araç hataları istemciye sonuç olarak döndüğü için platform kaydına kendiliğinden
+  // düşmez; kaynak erişim sorunlarının izlenebilmesi için burada kaydedilir.
+  const cause = error instanceof Error && error.cause instanceof Error ? error.cause.message : undefined;
+  console.error("[mcp] araç hatası:", message, cause ? `(neden: ${cause})` : "");
+  if (error instanceof BedestenUnavailableError) {
+    return {
+      isError: true,
+      content: [{ type: "text" as const, text: message }],
+      structuredContent: { error: "upstream_unavailable", statusCode: 503, message },
     };
   }
   return {
