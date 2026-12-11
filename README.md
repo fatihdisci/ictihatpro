@@ -1,5 +1,20 @@
 # İçtihat Asistanı
 
+## Durum
+
+| | |
+| --- | --- |
+| Çalışan sürüm | `main`, `d76edfd` (2026-12-11) |
+| Nerede çalışıyor | Vercel (`fra1`), `https://ictihatpro.vercel.app` (MCP: `/api/mcp`) |
+| Son aşama | Bedesten ağ hatalarında yeniden deneme, MCP hata günlüğü, bağımlılık güvenlik düzeltmesi |
+| Sıradaki iş | Arama isabeti ölçümü (bkz. "Sonraki geliştirmeler") |
+
+Agent devri için: [AGENTS.md](AGENTS.md)
+
+## Klasör haritası
+
+`app/` web arayüzü ve HTTP uçları · `lib/` Bedesten, mevzuat, arama ve MCP mantığı · `integrations/hermes/` Telegram/Hermes entegrasyonu · `deploy/` Mac self-host şablonları · `tests/` Vitest testleri
+
 Türk hukuk araştırması için web arayüzü ve sekiz salt okunur MCP aracı. Karar ve mevzuat metinleri Adalet Bakanlığının Bedesten servisinden alınır.
 
 | Amaç | Kullanım | Sonuç |
