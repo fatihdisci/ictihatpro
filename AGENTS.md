@@ -18,7 +18,7 @@ Türk hukuku için karar (Yargıtay, Danıştay, BAM hukuk, kanun yararına bozm
   - 10-17 MCP güvenilirliği, kaynak doğrulama ve bağımlılık sertleştirmesi
   - 09-08 OpenAI Responses API ile sentez, seçilebilir OpenAI modelleri, README kaldırılıp sonradan yeniden yazıldı
   - 07-19/20 Editorial arayüz + Motion animasyonları, madde düzeyinde mevzuat erişimi, Upstash paylaşılan durum, DeepSeek katman ayrımı, embedding'in OpenAI'ye taşınması
-- **Yarım kalan iş:** Tespit edilmedi (açık dal/TODO yok). Planlı geliştirmeler README'deki "Sonraki geliştirmeler" tablosunda.
+- **Yarım kalan iş:** Tespit edilmedi (açık dal/TODO yok). Planlı geliştirmeler `README.tr.md` içindeki "Sonraki geliştirmeler" tablosunda.
 - **Bilinen sorunlar:** Bedesten kotası (ölçülen 30 sn'de 10 istek) paylaşılır; yoğun kullanımda 429 görülür. Mevzuat önbelleği 24 saat; geçmiş tarihli yürürlük desteklenmez. Metin katmanı olmayan taramalı PDF'ler okunamaz (OCR yok).
 
 ## 3. Mimari ve dosya haritası
@@ -40,6 +40,8 @@ Türk hukuku için karar (Yargıtay, Danıştay, BAM hukuk, kanun yararına bozm
 | `integrations/hermes/` | Hermes becerisi `/ictihat`, `ictihat-dosya` eklentisi (`/karar`), `install.py`, Python testleri |
 | `deploy/` | Mac LaunchAgent şablonu (`com.chillandbuild.ictihat.plist`) ve `run.sh` |
 | `tests/` | Vitest; `*.live.test.ts` canlı servis ister |
+| `README.md` (İngilizce), `README.tr.md` (Türkçe ayrıntı) | Proje tanıtımı, kurulum, durum ve sonraki geliştirmeler |
+| `CONTRIBUTING.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/` | Katkı kuralları, güvenlik bildirimi, issue şablonları |
 | `MCP.md`, `SELF-HOST.md`, `integrations/hermes/README.md` | Araç sözleşmesi, self-host, Telegram kurulumu |
 
 MCP araçları: `ictihat_ara`, `ictihat_getir`, `ictihat_kunye_ile_getir`, `ictihat_semantik_ara`, `mevzuat_ara`, `mevzuat_getir`, `mevzuat_madde_getir`, `mevzuat_madde_listesi`. Belirli madde için sıra: `mevzuat_ara` → `mevzuat_madde_listesi` → `mevzuat_madde_getir`.
@@ -57,7 +59,7 @@ python3 -B -m unittest integrations.hermes.test_decision_file integrations.herme
 npm audit
 ```
 
-CI (`.github/workflows/ci.yml`, her push/PR): `npm ci`, `npm test`, Hermes Python testleri, `typecheck`, `build`, `npm audit`. Canlı Bedesten testleri paylaşılan kotayı kullanır, sıralı çalıştır (komut README'de). Deploy: Vercel'e bağlıdır; ayrı bir deploy betiği yoktur (doğrulanmadı: tetikleme şekli). Self-host için `SELF-HOST.md`.
+CI (`.github/workflows/ci.yml`, her push/PR): `npm ci`, `npm test`, Hermes Python testleri, `typecheck`, `build`, `npm audit`. Canlı Bedesten testleri paylaşılan kotayı kullanır, sıralı çalıştır (komut `README.tr.md` içinde). Deploy: Vercel'e bağlıdır; ayrı bir deploy betiği yoktur (doğrulanmadı: tetikleme şekli). Self-host için `SELF-HOST.md`.
 
 ## 5. Ortam değişkenleri (yalnızca adlar; değerler `.env.local` / Vercel ayarlarında)
 
@@ -84,7 +86,7 @@ CI (`.github/workflows/ci.yml`, her push/PR): `npm ci`, `npm test`, Hermes Pytho
 - `deploy/*.plist` içindeki yollar şablondur; gerçek yolla yalnızca self-host kurarken değiştir.
 - Önbellek disk dizini (`CACHE_DIR`) ve Upstash anahtarlarında kişisel sorgu/karar metni olabilir; günlüğe/Git'e taşıma.
 
-## 8. Sıradaki adımlar (README "Sonraki geliştirmeler" ile uyumlu)
+## 8. Sıradaki adımlar (`README.tr.md` "Sonraki geliştirmeler" ile uyumlu)
 
 1. Konu aramasında isabet ölçümü: hukukçu etiketli sabit soru kümesi, ilk beş isabet oranı.
 2. Gecikme/maliyet ölçümü: aşama süreleri, önbellek isabeti, 429 ve zaman aşımı; aday bütçesi ayarı.

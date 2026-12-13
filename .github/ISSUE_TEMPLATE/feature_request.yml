@@ -1,0 +1,22 @@
+name: Feature request / Özellik önerisi
+description: Suggest a new tool, collection or improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Sorun
+      description: What research task is hard or impossible today? Bugün hangi araştırma işi zor veya imkânsız?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal / Öneri
+      description: Describe the change. If it needs a new data source, link the official source.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered / Değerlendirilen alternatifler

@@ -1,0 +1,52 @@
+name: Bug report / Hata bildirimi
+description: A tool or the web app returned a wrong result, an error or failed to start.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include access tokens, API keys or confidential case details. For security problems, follow SECURITY.md instead.
+        Anahtar, belirteç veya gizli dava bilgisi yazmayın. Güvenlik sorunları için SECURITY.md dosyasına bakın.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area / Alan
+      options:
+        - MCP tool
+        - Web interface
+        - Hermes / Telegram integration
+        - Self-hosting / deployment
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: tool
+    attributes:
+      label: MCP tool (if any) / MCP aracı
+      placeholder: ictihat_kunye_ile_getir
+  - type: textarea
+    id: input
+    attributes:
+      label: Input / Girdi
+      description: Citation, law and article number, or search text you used. Künye, kanun ve madde numarası veya arama metni.
+      placeholder: Yargıtay 9. HD, E. 2013/15932, K. 2015/12395
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened / Ne oldu
+      description: Paste the error message or the relevant part of the response (remove any sourceToken values).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected / Beklenen
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment / Ortam
+      placeholder: Self-hosted on Vercel, commit abc1234, client Codex CLI 0.167
