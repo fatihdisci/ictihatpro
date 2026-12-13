@@ -61,3 +61,7 @@ Dört mahkeme koleksiyonundaki sabit künyeler için testler hem belge kimliğin
 | 2. Gecikme ve maliyet | Varsayılan aday sayısı 20. Soğuk önbellekte belge indirmeleri aynı Bedesten kotasını paylaşırken planlama ve model çağrıları da süre tüketiyor. | Sorgu ve belge metni kaydetmeden aşama sürelerini, önbellek isabetini, 429 sayısını ve zaman aşımını ölçün. Aday bütçesini düşürmenin p95 yanıt süresine ve ilk beş isabetine etkisini birlikte değerlendirin. |
 | 3. Telegram ve kaynak erişimi | Tek kullanıcıya ait MCP anahtarı ve ayrı araştırma, genel işlem ve devam sayfası kotaları uygulanıyor. Bedesten'in günlük erişilebilirliği dış servise bağlı. | İşletim takibinde ilk sonuca ulaşma ve tam dosyanın teslim sürelerini ayrı ölçün. Anahtar yenilemeyi ve yetkili sağlık kontrolünü kurulum değişikliğinden sonra sınayın. |
 | 4. Mevzuatın zamana göre doğruluğu | Mevzuat önbelleği 24 saatlik ve madde erişimi servisin sunduğu sürüme dayanıyor. Geçmiş bir tarihteki yürürlük ayrı bir veri gereksinimi. | Tarihe göre mevzuat araştırması için değişiklik ve yürürlük kaynaklarını belirleyin. Sürümü ve yürürlük aralığı bilinen maddelerle doğrulamadan tarihsel sonuç sunmayın. |
+
+## Lisans
+
+Telif hakkı (C) 2026 Fatih Dişçi. İçtihat Pro, [GNU Affero Genel Kamu Lisansı sürüm 3](LICENSE) (`AGPL-3.0-only`) ile yayımlanan özgür yazılımdır. Değiştirilmiş bir sürümü ağ üzerinden başkalarının kullanımına sunan kişi, o sürümün kaynak kodunu da aynı lisansla kullanıcılara sunmak zorundadır.

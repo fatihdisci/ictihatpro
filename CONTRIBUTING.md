@@ -48,6 +48,7 @@ Live tests (`*.live.test.ts`) call the Ministry of Justice service and share its
 - Keep each pull request focused on one change and describe what changed and how you tested it.
 - User-facing text in the web interface and MCP tool descriptions is in Turkish. Keep it in Turkish.
 - Commit messages may be in Turkish or English.
+- By submitting a contribution you agree that it is licensed under the project's [AGPL-3.0-only](LICENSE) license.
 
 ## Reporting data problems
 

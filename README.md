@@ -125,7 +125,9 @@ Please report vulnerabilities privately, as described in [SECURITY.md](SECURITY.
 
 ## License
 
-No license has been chosen yet. Until a `LICENSE` file is added, the code is published for reading and evaluation only, and all rights are reserved by the author.
+Copyright (C) 2026 Fatih Dişçi
+
+İçtihat Pro is free software, licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`). If you modify it and let others use it over a network, you must offer them the source code of your modified version under the same license.
 
 ---
 
@@ -138,4 +140,4 @@ No license has been chosen yet. Until a `LICENSE` file is added, the code is pub
 - **Telegram (Hermes) kullanımı:** [integrations/hermes/README.md](integrations/hermes/README.md)
 - **Katkı ve güvenlik bildirimi:** [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
 
-`ictihatpro.vercel.app` adresindeki sunucu kişisel kullanım içindir ve kişisel anahtar ister. Kendi kullanımınız için kendi örneğinizi kurun. Araçlar hukukî görüş vermez; yalnızca yayımlanmış metinleri ve künyeleri getirir. Proje Adalet Bakanlığı ile bağlantılı değildir.
+`ictihatpro.vercel.app` adresindeki sunucu kişisel kullanım içindir ve kişisel anahtar ister. Kendi kullanımınız için kendi örneğinizi kurun. Araçlar hukukî görüş vermez; yalnızca yayımlanmış metinleri ve künyeleri getirir. Proje Adalet Bakanlığı ile bağlantılı değildir. Lisans: [GNU AGPL-3.0](LICENSE).
