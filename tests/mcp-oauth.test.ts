@@ -41,11 +41,13 @@ const form = (path: string, data: Record<string, string>, headers: Record<string
 async function validCode() {
   const r = await start();
   expect(r.status).toBe(200);
+  expect(r.headers.get("referrer-policy")).toBe("strict-origin");
   const cookie = r.headers.get("set-cookie")!.split(";")[0];
   const tx = cookie.split("=")[1];
   expect(await r.text()).toContain('autocomplete="current-password"');
   const result = await authorizePost(form("/oauth/authorize", { transaction: tx, password }, { Cookie: cookie }));
   expect(result.status).toBe(303);
+  expect(result.headers.get("referrer-policy")).toBe("no-referrer");
   const u = new URL(result.headers.get("location")!);
   expect(u.origin + u.pathname).toBe(redirect);
   expect(u.searchParams.get("iss")).toBe(origin);
@@ -88,6 +90,20 @@ describe("İçtihatPro kişisel OAuth bağlantısı", () => {
     vi.stubEnv("MCP_OAUTH_DISABLED","1");
     expect(isOAuthMcpToken(t.access_token)).toBe(false);
   });
+  it("yanlış paroladan sonra aynı OAuth oturumuyla yeniden girişe izin verir", async () => {
+    const r = await start();
+    const cookie = r.headers.get("set-cookie")!.split(";")[0];
+    const tx = cookie.split("=")[1];
+    const retry = await authorizePost(form("/oauth/authorize", {
+      transaction: tx, password: "wrong-password",
+    }, { Cookie: cookie }));
+    expect(retry.status).toBe(401);
+    expect(retry.headers.get("referrer-policy")).toBe("strict-origin");
+    expect(await retry.text()).toContain("Parola doğru değil.");
+
+    const result = await authorizePost(form("/oauth/authorize", { transaction: tx, password }, { Cookie: cookie }));
+    expect(result.status).toBe(303);
+  });
   it("yanlış istemci, kaynak, dönüş adresi, PKCE ve CSRF'yi reddeder", async () => {
     for (const change of [{ client_id: "https://example.com/c.json" }, { resource: "https://example.com" },
       { redirect_uri: redirect + "?unexpected=1" }, { code_challenge_method: "plain" }, { state:"" }]) {
@@ -97,6 +113,7 @@ describe("İçtihatPro kişisel OAuth bağlantısı", () => {
     const tx = cookie.split("=")[1];
     expect((await authorizePost(form("/oauth/authorize",{ transaction: tx, password }))).status).toBe(400);
     expect((await authorizePost(form("/oauth/authorize",{ transaction: tx, password },{ Cookie:cookie, Origin:"https://example.com" }))).status).toBe(403);
+    expect((await authorizePost(form("/oauth/authorize", { transaction: tx, password }, { Cookie: cookie, Origin: "null" }))).status).toBe(403);
   });
   it("kullanıcı vazgeçtiğinde kimlik doğrulama kodu üretmez", async () => {
     const r = await start(), cookie = r.headers.get("set-cookie")!.split(";")[0], tx = cookie.split("=")[1];

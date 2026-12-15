@@ -85,7 +85,12 @@ ${message ? `<p role="alert">${message}</p>` : ""}
 <button type="submit">Giriş yap ve izin ver</button>
 <button type="submit" name="deny" value="1" formnovalidate>Vazgeç</button>
 </form></main></html>`;
-  const headers = new Headers({ ...NO_STORE, "Content-Type": "text/html; charset=utf-8" });
+  // no-referrer, form POST'unda Origin değerini null yapabilir.
+  const headers = new Headers({
+    ...NO_STORE,
+    "Content-Type": "text/html; charset=utf-8",
+    "Referrer-Policy": "strict-origin",
+  });
   if (status === 200) headers.set("Set-Cookie", cookie(value, TX));
   return new Response(body, { status, headers });
 }

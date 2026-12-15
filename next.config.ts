@@ -16,7 +16,6 @@ const nextConfig: NextConfig = {
         headers: [
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-Frame-Options", value: "DENY" },
-          { key: "Referrer-Policy", value: "no-referrer" },
           { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
           {
             key: "Content-Security-Policy",
@@ -24,6 +23,11 @@ const nextConfig: NextConfig = {
               `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
           },
         ],
+      },
+      {
+        // OAuth uç noktası giriş formu ile diğer yanıtlar için ayrı politika belirler.
+        source: "/:path((?!oauth/authorize/?$).*)",
+        headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
       },
       {
         source: "/oauth/authorize",
