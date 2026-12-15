@@ -1,6 +1,6 @@
-export async function readBoundedBody(request: Request, maxBytes: number, signal = request.signal): Promise<string | null> {
+export async function readBoundedBody(message: Request | Response, maxBytes: number, signal = message instanceof Request ? message.signal : new AbortController().signal): Promise<string | null> {
   signal.throwIfAborted();
-  const reader = request.body?.getReader();
+  const reader = message.body?.getReader();
   if (!reader) return "";
   const cancel = () => { void reader.cancel().catch(() => undefined); };
   signal.addEventListener("abort", cancel, { once: true });

@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { readBoundedBody } from "@/lib/request-body";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { clientAddress } from "@/lib/auth";
+import { isOAuthMcpToken, mcpChallenge, oauthReady } from "@/lib/mcp-oauth";
 import { createMcpServer } from "@/lib/mcp";
 import { mcpQuotaForRequest } from "@/lib/mcp-rate-limit";
 import { rateLimit } from "@/lib/rate-limit";
@@ -35,9 +36,9 @@ function rpcError(status: number, code: number, message: string, headers?: Heade
 function isMcpAuthorized(request: Request): boolean {
   const expected = process.env.MCP_AUTH_TOKEN;
   const fingerprint = process.env.MCP_AUTH_TOKEN_SHA256;
-  if (expected === undefined && fingerprint === undefined) return process.env.NODE_ENV !== "production";
-
   const credential = request.headers.get("authorization")?.match(/^Bearer +([^ ]+)$/i)?.[1];
+  if (credential && isOAuthMcpToken(credential)) return true;
+  if (expected === undefined && fingerprint === undefined) return !oauthReady() && process.env.NODE_ENV !== "production";
   if (!credential || !BEARER_TOKEN.test(credential)) return false;
 
   const digest = (value: string) => createHash("sha256").update(value).digest();
@@ -67,7 +68,7 @@ async function handle(request: Request): Promise<Response> {
   if (request.method === "OPTIONS") return withCors(new Response(null, { status: 204 }));
   if (!isMcpAuthorized(request)) {
     return rpcError(401, -32000, "MCP erişimi için geçerli bir Bearer belirteci gerekli", {
-      "WWW-Authenticate": 'Bearer realm="ictihat-mcp"',
+      "WWW-Authenticate": mcpChallenge(),
     });
   }
   // Oturumsuz sunucuda bağımsız SSE akışı veya silinecek oturum yoktur.
@@ -101,7 +102,7 @@ async function handle(request: Request): Promise<Response> {
     if (Array.isArray(parsedBody)) return rpcError(400, -32600, "Toplu MCP istekleri desteklenmiyor");
 
     const { bucket, limit } = mcpQuotaForRequest(parsedBody);
-    const actor = process.env.MCP_AUTH_TOKEN !== undefined || process.env.MCP_AUTH_TOKEN_SHA256 !== undefined
+    const actor = process.env.MCP_AUTH_TOKEN !== undefined || process.env.MCP_AUTH_TOKEN_SHA256 !== undefined || oauthReady()
       ? "owner" : clientAddress(request);
     const quota = await rateLimit(`mcp:${bucket}:${actor}`, limit, 60 * 60 * 1000);
     if (!quota.allowed) {

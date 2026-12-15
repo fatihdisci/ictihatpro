@@ -6,7 +6,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
 vi.mock("../lib/rate-limit", () => ({ rateLimit: vi.fn() }));
-vi.mock("../lib/auth", () => ({ clientAddress: () => "127.0.0.1" }));
+vi.mock("../lib/auth", () => ({ clientAddress: () => "127.0.0.1", isLoginConfigured: () => false }));
 
 function request(body: unknown, headers: Record<string, string> = {}) {
   return new Request("http://localhost/api/mcp", {

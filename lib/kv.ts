@@ -92,3 +92,15 @@ export async function kvSetJson(key: string, value: unknown, ttlSeconds: number)
   const serialized = JSON.stringify(value);
   await pipeline([["SET", key, serialized, "EX", Math.max(1, Math.ceil(ttlSeconds))]]);
 }
+
+/** OAuth: yazma ve tek kullanımlık tüketme paylaşılan Redis olmadan çalışmaz. */
+export async function kvSetOnce(key: string, value: unknown, ttl: number): Promise<boolean> {
+  const results = await pipeline([["SET", key, JSON.stringify(value), "EX", ttl, "NX"]]);
+  return results?.[0] === "OK";
+}
+
+export async function kvTakeJson<T>(key: string): Promise<T | null> {
+  const results = await pipeline([["GETDEL", key]]);
+  if (typeof results?.[0] !== "string") return null;
+  try { return JSON.parse(results[0]) as T; } catch { return null; }
+}

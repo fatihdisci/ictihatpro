@@ -96,4 +96,11 @@ Codex masaüstü uygulamasında `Settings → MCP servers → Add server` yolund
 
 Sunucu, doğal dildeki Türk hukuku sorularında araçlar adını anılmadan önce kullanılacak şekilde yönergeler yayımlar. Örneğin “Muvazaalı işlemde ispat yükü için ilgili kararları ve kanun maddelerini getir” doğrudan yazılabilir. Araç seçimi istemci modelinin kararı olduğundan yüzde yüz zorlayıcı bir anahtar yoktur; MCP bağlantısı etkin ve araçlar açık olmalıdır. `sourceToken` yalnızca kararın veya mevzuatın uzun metnini açmak için araçlar arasında kullanılır; kullanıcıya gösterilmez.
 
-İstemcinin kimlik doğrulama seçeneği kişisel Bearer başlığını desteklemelidir. Önceden anahtarsız bağlanan istemciler bu dağıtımda 401 alır. OAuth gerektiren istemciler için ayrıca bir OAuth entegrasyonu gerekir.
+İstemcinin kimlik doğrulama seçeneği kişisel Bearer başlığını desteklemelidir. Önceden anahtarsız bağlanan istemciler bu dağıtımda 401 alır. Aşağıdaki ChatGPT OAuth akışı kişisel Bearer erişimine alternatiftir.
+
+
+### ChatGPT: kişisel OAuth bağlantısı
+
+ChatGPT’de özel MCP sunucusu adresi: `https://ictihatpro.vercel.app/api/mcp`. Kimlik doğrulama seçimi **OAuth**; istemci tanımlama **CIMD**. İstemci kimliği veya belirteci sohbete yapıştırılmaz. Bağlantı sırasında açılan `https://ictihatpro.vercel.app/oauth/authorize` sayfasında İçtihatPro site parolanı kullan ve izin ver. Bağlantıyı salt okunur bir mevzuat sorgusuyla doğrula.
+
+Üretimde site parolası, oturum imzası ve yazılabilir paylaşılan Upstash Redis gerekir. OAuth kapatmak için `MCP_OAUTH_DISABLED=1`. Geçerli kod kısa ömürlü ve tek kullanımlık, PKCE S256 zorunludur. Erişim en fazla bir saat; dönen yenileme belirteçleri ilk yetkiden itibaren toplam 30 gün geçerli. Klasik MCP Bearer erişimi ve ana web uygulamasının oturumu değişmez. OAuth herkese açık anonim erişim vermez.

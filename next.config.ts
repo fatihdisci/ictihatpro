@@ -25,6 +25,13 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      {
+        source: "/oauth/authorize",
+        headers: [{
+          key: "Content-Security-Policy",
+          value: "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com",
+        }],
+      },
     ];
   },
 };
